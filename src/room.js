@@ -8,7 +8,7 @@
 import * as THREE from 'three';
 
 export const CELL = 0.12;
-const SAME_Y = 0.05, MAX_SURF = 16, MAX_CELLS = 900, MAX_WALL = 240, WALL_GRID = 0.15;
+const SAME_Y = 0.05, MAX_SURF = 24, MAX_CELLS = 900, MAX_WALL = 240, WALL_GRID = 0.15;
 const ck = (x, z) => Math.round(x / CELL) + ',' + Math.round(z / CELL);
 
 export function createRoom(world) {
@@ -37,7 +37,7 @@ export function createRoom(world) {
         const k = ck(p.x - s.shift.x, p.z - s.shift.z); if (s.cells.has(k)) { s.y += (p.y - y) * 0.02; return null; }
         const d = nearestCellDist(s, p); if (d < bd) { bd = d; best = s; }
       }
-      if (best && bd < CELL * 3.2) { if (addCell(best, p.x - best.shift.x, p.z - best.shift.z)) { best.y += (p.y - best.y - best.shift.y) * 0.05; return 'cell'; } return null; }
+      if (best && bd < CELL * 3.2) { if (addCell(best, p.x - best.shift.x, p.z - best.shift.z)) { best.y += (p.y - best.y - best.shift.y) * 0.05; mergeInto(best, p); return 'cell'; } return null; }
       if (R.surfs.length >= MAX_SURF) return null;
       const s = newSurf(p.y, null, p.clone()); if (makeAnchor) makeAnchor(s); addCell(s, p.x, p.z); return 'cell';
     }
@@ -48,6 +48,19 @@ export function createRoom(world) {
     }
     return null;
   };
+  /* Patches of one surface seen separately (the floor, glimpsed here and there) join up once the gap between them fills
+     in: any other surface at the same height with a cell near the new one is folded into this one. */
+  function mergeInto(a, p) {
+    const ya = a.y + a.shift.y;
+    for (const b of R.surfs.slice()) {
+      if (b === a || Math.abs(b.y + b.shift.y - ya) > SAME_Y || nearestCellDist(b, p) > CELL * 3.2) continue;
+      const keep = b.kind === 'nest' ? b : a, gone = keep === a ? b : a;    // the nest's own surface always survives
+      for (const c of gone.cells.values()) { const k = ck(c.x + gone.shift.x - keep.shift.x, c.z + gone.shift.z - keep.shift.z); if (!keep.cells.has(k)) keep.cells.set(k, { x: Math.round((c.x + gone.shift.x - keep.shift.x) / CELL) * CELL, z: Math.round((c.z + gone.shift.z - keep.shift.z) / CELL) * CELL }); else R.cells--; }
+      if (gone.anchor && gone.anchor.delete) try { gone.anchor.delete(); } catch (e) { }
+      R.surfs.splice(R.surfs.indexOf(gone), 1); R.version++; R.merged = (R.merged || 0) + 1;
+      if (gone === a) return mergeInto(keep, p);
+    }
+  }
   function nearestCellDist(s, p) { let d = 1e9; for (const c of s.cells.values()) { const e = Math.hypot(c.x + s.shift.x - p.x, c.z + s.shift.z - p.z); if (e < d) d = e; } return d; }
 
   /* Follow each surface's anchor. `poseOf(anchor)` gives its position in the nest's frame now, or null. */
@@ -59,7 +72,7 @@ export function createRoom(world) {
   R.size = (s) => s.cells.size;
   /* The lowest big surface is the floor. */
   R.floor = () => { let f = null; for (const s of R.surfs) if (s.cells.size >= 4 && (!f || s.y + s.shift.y < f.y + f.shift.y)) f = s; return f; };
-  R.label = (s) => { if (!s) return 'somewhere'; if (s.kind === 'nest') return 'the nest'; const f = R.floor(); if (s === f && s.y + s.shift.y < -0.25) return 'the floor'; const f2 = f ? s.y - f.y : 1; return f2 < 0.3 ? 'a low ledge' : f2 < 0.6 ? 'a seat' : f2 < 1.1 ? 'a table' : 'a high shelf'; };
+  R.label = (s) => { if (!s) return 'somewhere'; if (s.kind === 'nest') return 'the nest'; const f = R.floor(); if (f && Math.abs(s.y + s.shift.y - f.y - f.shift.y) < SAME_Y && f.y + f.shift.y < -0.25) return 'the floor'; const f2 = f ? s.y - f.y : 1; return f2 < 0.3 ? 'a low ledge' : f2 < 0.6 ? 'a seat' : f2 < 1.1 ? 'a table' : 'a high shelf'; };
 
   /* The surface under a point (within `reach` below it), and the height there. */
   R.under = (x, z, belowY, reach) => {
