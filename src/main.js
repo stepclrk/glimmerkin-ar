@@ -51,8 +51,9 @@ function aim(k) {   // the preview camera: far enough back that the nest, or the
 }
 let aimed = 'menu';
 aim('menu');
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8877aa, 2.2));
+const hemi = new THREE.HemisphereLight(0xffffff, 0x8877aa, 2.2); scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(0.3, 1, 0.6); scene.add(sun);
+function setLight(k) { hemi.intensity = 2.2 * k; sun.intensity = 1.6 * k; }   // Gloomfall dims the lights
 const BG = new THREE.Color(0x241640); scene.background = BG;
 
 const world = new THREE.Group(); scene.add(world);          // the spot on the table; +z faces the player
@@ -724,7 +725,7 @@ function openPlay() {
   const p = S.pet, j = S.j, nm = esc(p.name);
   const rows = fighting() ? '<button class="row" data-do="gfstop"><b>Stop Gloomfall</b><small>The glooms slink back into the walls.</small></button>' : game.k ? '<button class="row" data-do="stop"><b>Stop the game</b><small>' + (game.k === 'seek' ? 'Call ' + nm + ' out of hiding.' : 'Leave the eggs that are left.') + '</small></button>'
     : '<button class="row" data-do="seek"><b>Hide and seek</b><small>Cover your eyes and count to ten while ' + nm + ' hides somewhere in the room: under a table, behind the sofa. Listen for its giggle, then find it with the phone.' + (j.seekBest ? ' Best: ' + j.seekBest + ' s.' : '') + '</small></button>' +
-      '<button class="row" data-do="gloom"><b>Gloomfall</b><small>Rifts tear open in your walls and glooms crawl out across the room for the nest. Tap a gloom to send a little flying at it: each gloom is weak to one kind and scares another. Draw a shape and ' + nm + ' bursts with light.' + (j.gloomfall ? ' Won ' + j.gloomfall + '.' : '') + '</small></button>' +
+      '<button class="row" data-do="gloom"><b>Gloomfall</b><small>The lights go down and rifts crack open in your walls. Glooms crawl out: creepers raid the nest, hunters stalk you and leap at your face, spitters hide and spit dark orbs. They move when you are not looking. Tap them to blast them with light; your littles choose the colour, and each gloom is weak to one. Five lives, three waves, and something big at the end.' + (j.gloomfall ? ' Won ' + j.gloomfall + '.' : '') + '</small></button>' +
       '<button class="row" data-do="colour"><b>Colour Feast</b><small>' + nm + ' eats the colours of real things. Point the ring at a green plant, a blue mug, a red jumper. What it eats changes how it looks. Three colours a day to find, for stardust and an egg.</small></button>' +
       '<button class="row" data-do="eggs"><b>Egg hunt</b><small>' + nm + ' hides five glimmer eggs around the room. Each one you find is stardust and a berry.</small></button>';
   const roamRow = '<button class="row" data-do="roam"><b>' + (roam.on ? 'Keep it near the nest' : 'Roam the room') + '</b><small>' + (roam.on ? 'Now it wanders the room by itself: hopping between the floor, tables and seats, and up the walls.' : 'Let it wander the room by itself.') + (mode === 'preview' ? ' On this screen the room is a pretend one.' : '') + '</small></button>';
@@ -777,7 +778,9 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) save(
 /* ---------- the quest module gets what it needs from here ---------- */
 initRoam({ THREE, world, A, room, C: () => C, S: () => S, T: () => T, camPose, get camPos() { return camPos; }, get camQ() { return camQ; }, setMood, floatText, head, burst, sfx, toast });
 initColour({ scene, A, S: () => S, mode: () => mode, camOK: () => hasCam, ringPoint, glowSprite, burst, sfx, toast, floatText, head, setMood, taste, save, hud, rebuild, localDay, RNG, ELS, EL_HUE, NEST_ROOM });
-initGloomfall({ world, A, room, C: () => C, S: () => S, LC: () => LC, T: () => T, rayAt, toScreen, burst, sfx, toast, floatText, anim, save, hud, gainXp, setMood, head, growlAt, esc, GLOOMS, KINDS, EL_HUE });
+initGloomfall({ world, scene, A, room, C: () => C, S: () => S, LC: () => LC, T: () => T, rayAt, toScreen, burst, sfx, toast, floatText, anim, save, hud, gainXp, setMood, head, growlAt, esc, GLOOMS, KINDS, EL_HUE,
+  camPose, get camPos() { return camPos; }, get camQ() { return camQ; }, hiddenFromCam, audio, setLight, stopRoam,
+  goHome: () => { const n = room.surfs.find(s => s.kind === 'nest'); if (n && away()) goTo(n, new THREE.Vector3(0, n.y + n.shift.y, 0.02), { run: true }); } });
 initPlay({ world, A, room, C: () => C, S: () => S, camPose, get camPos() { return camPos; }, get camQ() { return camQ; }, viewCam, rayAt, setMood, floatText, head, burst, sfx, toast, anim, save, hud, gainXp,
   hiddenFromCam, giggleAt, questActive, mode: () => mode, ELS, BERRY });
 initQuest({
@@ -814,8 +817,11 @@ window.__glim = {
   goSurf(id) { const s = room.byId(id); const c = room.cellsOf(s)[0]; goTo(s, room.cellPos(s, c)); }, cling() { const w = room.walls[0]; import('./roam.js').then(m => m.clingTo(w, surfNow())); },
   berry: () => toss ? { ...world.worldToLocal(berryMesh.position.clone()), reach: toss.reach, landed: toss.landed, fetch: !!toss.fetch, surf: toss.surf ? toss.surf.id : null } : null,
   think(n) { roam.brainT = n || 0; },
-  gf: () => ({ on: fall.on, wave: fall.wave, phase: fall.phase, light: fall.light, toSpawn: fall.toSpawn, rifts: fall.rifts.length, glooms: fall.glooms.filter(g => !g.dead).map(g => ({ gi: g.gi, ...toScreen(world.localToWorld(g.p.clone().add(new THREE.Vector3(0, g.m.userData.s, 0)))) })) }),
-  startGloomfall: () => { ensureRoom(); return startGloomfall(); }, gfSkip(t) { fall.t += t; fall.spawnT = 0; },
+  gf: () => ({ on: fall.on, wave: fall.wave, phase: fall.phase, lives: fall.lives, queue: fall.queue.length, rifts: fall.rifts.map(r => ({ wall: r.wall, n: r.n.toArray(), up: new THREE.Vector3(0, 0, 1).applyQuaternion(r.m.quaternion).toArray() })), boss: !!fall.boss, sel: fall.sel,
+    glooms: fall.glooms.filter(g => !g.dead).map(g => ({ kind: g.kind, born: g.born, step: g.step && g.step.k, py: g.p.y, ...toScreen(world.localToWorld(g.p.clone().add(new THREE.Vector3(0, g.m.userData.s, 0)))) })),
+    orbs: fall.orbs.map(o => toScreen(world.localToWorld(o.p.clone()))) }),
+  gfGod(on) { fall.god = on; },
+  startGloomfall: () => { ensureRoom(); return startGloomfall(); }, gfSkip(t) { fall.t += t; fall.spawnT = 0; }, gfSpawnNow(k) { fall.queue.unshift(k); fall.spawnT = 0; },
   colour: () => ({ on: colouring(), el: feast.el, label: feast.label, wisp: !!feast.wisp, day: S.colour }), startColour, eatIt, colourSample,
   colourHold(rgb) { colourHeld = rgb; colourSample(...rgb); }, littles: () => LC.map(f => ({ x: f.off.x, y: f.off.y, z: f.off.z })),
   addLittle(kind) { S.littles.push(newLittle(kind, RNG(7 + S.littles.length))); rebuild(); }, arrow: () => $('#arrow').classList.contains('on'), skip(t) { game.t += t; }

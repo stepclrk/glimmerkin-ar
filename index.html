@@ -102,7 +102,11 @@
   #gf > * { pointer-events: auto; }
   #gf-top { position: absolute; left: 12px; right: 12px; top: calc(104px + env(safe-area-inset-top)); text-align: center; background: var(--panel); border-radius: 16px; padding: 8px 12px; pointer-events: none !important; }
   #gf-top b { font: 20px/1.1 'Mystery Quest', cursive; color: #d9a6ff; display: block; }
-  #gf-top .lights { color: var(--gold); letter-spacing: 3px; font-size: 18px; } #gf-top .lights i { color: rgba(255,255,255,.18); font-style: normal; }
+  #gf-top .lives { color: #ff5a7a; letter-spacing: 3px; font-size: 20px; } #gf-top .lives i { color: rgba(255,255,255,.18); font-style: normal; }
+  #gf-top small.boss { color: hsl(var(--h) 90% 70%); font-weight: 800; }
+  #gf-dark { position: fixed; inset: 0; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 35%, rgba(8,0,18,.85) 75%, rgba(4,0,10,.97) 100%); opacity: 0; pointer-events: none !important; transition: opacity .2s; }
+  #gf-hit { position: fixed; inset: 0; background: radial-gradient(ellipse at center, rgba(120,0,40,0) 30%, rgba(160,0,40,.75) 100%); opacity: 0; pointer-events: none !important; }
+  #gf-lits .lit { position: relative; overflow: hidden; } #gf-lits .lit u { position: absolute; left: 0; bottom: 0; height: 4px; background: hsl(var(--h) 80% 60%); }
   #gf-top small { display: block; color: var(--dim); }
   #gf-lits { position: absolute; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
   #gf-lits .lit { background: var(--panel); color: var(--ink); border-radius: 14px; padding: 6px 10px; font-size: 13px; border-left: 5px solid hsl(var(--h) 70% 60%); text-align: left; }
@@ -167,7 +171,7 @@
   <div id="play-hint"></div>
   <div id="arrow"><i></i><span></span></div>
   <div id="count"><b>10</b><p></p></div>
-  <div id="gf"><div id="gf-top"></div><div id="gf-lits"></div></div>
+  <div id="gf"><div id="gf-dark"></div><div id="gf-hit"></div><div id="gf-top"></div><div id="gf-lits"></div></div>
   <div id="cf"><div id="cf-ring"></div><div id="cf-card"></div><div id="cf-bar"><div id="cf-swatch"></div><div id="cf-name">…</div><button id="cf-catch">Eat it</button><button id="cf-done" class="ghost">Done</button></div></div>
   <div id="toast" role="status"></div>
   <div id="menu">

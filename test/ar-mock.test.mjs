@@ -141,7 +141,7 @@ await page.evaluate(() => window.__glim.think(1e9));
 await page.evaluate(() => { window.__glim.addLittle('tide'); }); await page.waitForTimeout(300);
 await page.click('#play'); await page.waitForTimeout(400); await page.click('#sheet.on button[data-do="gloom"]'); await page.waitForTimeout(400);
 let g = await page.evaluate(() => window.__glim.gf());
-check(g.on && g.rifts >= 1, 'Gloomfall opens rifts in the wall (' + g.rifts + ')');
+check(g.on && g.rifts.length >= 1 && g.rifts.every(r => r.wall), 'Gloomfall opens rifts in the wall (' + g.rifts.length + ')');
 await page.evaluate(() => window.__glim.gfSkip(3)); await page.waitForTimeout(1500);
 g = await page.evaluate(() => window.__glim.gf()); check(g.glooms.length >= 1, 'a gloom comes out');
 await page.click('#play'); await page.waitForTimeout(300); await page.click('#sheet.on button[data-do="gfstop"]'); await page.waitForTimeout(300);
