@@ -1,13 +1,15 @@
 /* Glimmerkin AR: the nest on a real table (the Glimmerkin, its littles and eggs, feeding, sleep, tricks) and quests
    on a tabletop board. Runs as WebXR immersive-ar in Chrome on Android, or as a preview on any screen.
    src/core.js (the game's own) is loaded first, so its names are globals here. */
-/* global BIOMES, KINDS, ELS, EL_HUE, BERRY, FORMS, STAGES, RNG, petLevel, stageOf, formFor, worldName, maxSparks */
+/* global GLOOMS, BIOMES, KINDS, ELS, EL_HUE, BERRY, FORMS, STAGES, RNG, petLevel, stageOf, formFor, worldName, maxSparks */
 import * as THREE from 'three';
 import { TAU, clamp, petLook, lookOf, littleLevel, PET_TRICKS, LITTLE_TRICK, LEARN_AT, PET_TRICK_TIME, shapeOf, SPOTS, favSpot, localDay, readSaveCode, fromGame, newGame, newLittle } from './glim.js';
-import { buildCreature } from './creature.js';
+import { buildCreature, glowSprite } from './creature.js';
+import { initColour, colouring, startColour, stopColour, tickColour, sample as colourSample, eatIt, feast } from './colour.js';
 import { initQuest, startQuest, questTick, questTap, questActive, questDebug, questSpan } from './quest.js';
 import { createRoom, createDepth } from './room.js';
 import { initRoam, roam, move as roamMove, goTo, comeHere, home as roamHome, stop as stopRoam, away, surfNow } from './roam.js';
+import { initGloomfall, fighting, startGloomfall, endGloomfall, tickGloomfall, tap as gfTap, burst as gfBurst, threat, pickLittle, fall } from './gloomfall.js';
 import { initPlay, game, playing, counting, startSeek, startEggs, stopGame, tickPlay, tap as playTap, previewRoom } from './play.js';
 
 const $ = s => document.querySelector(s);
@@ -67,6 +69,7 @@ const depth = createDepth(THREE, renderer, scene);          // the real world's 
 let mode = 'menu', T = 0, placed = true, popT = 1;
 const A = { trick: null, praise: null, mood: null, moodT: 0, squash: 0, tilt: 0, wiggle: 0, off: new THREE.Vector3(), goal: null, yaw: 0, selfT: 50, hugT: 0, strokes: 0 };
 let toss = null, catchRun = 0, C = null, look = null, berryEl = null;
+let trail = [], followT = 0, snapLittles = false;   // where the Glimmerkin has been, for the littles to follow
 let LC = [];     // littles in the nest: { l, c, home, off, yaw, trick, hopT, moodT, mood }
 let EG = [];     // eggs in the nest: { e, mesh, home }
 
@@ -222,6 +225,13 @@ function eat(el) {
   for (const k in p.diet) p.diet[k] *= 0.88; p.diet[el] = (p.diet[el] || 0) + 1; p.ate[el] = (p.ate[el] || 0) + 1;
   const was = look.feats.join(); if (!gainXp(1)) { const nl = petLook(p); if (nl.feats.join() !== was || Math.abs(nl.hue - look.hue) > 4) rebuild(); }
   if (look.feats.join() !== was && look.feats.length) toast(p.name + ' is taking on a ' + KINDS[look.feats[0]].label + ' glow.', 3000);
+  save(); hud();
+}
+/* A colour eaten in Colour Feast: no Belly, but it counts towards its diet, and so its look, like a small berry. */
+function taste(el) {
+  const p = S.pet; p.joy = clamp(p.joy + 2, 0, 100);
+  for (const k in p.diet) p.diet[k] *= 0.95; p.diet[el] = (p.diet[el] || 0) + 0.6; p.ate[el] = (p.ate[el] || 0) + 1;
+  const was = look.feats.join(), nl = petLook(p); if (nl.feats.join() !== was || Math.abs(nl.hue - look.hue) > 4) { rebuild(); if (look.feats.join() !== was && look.feats.length) toast(p.name + ' is taking on a ' + KINDS[look.feats[0]].label + ' glow.', 3000); }
   save(); hud();
 }
 function strokeTick(spot, p) {
@@ -390,25 +400,35 @@ function tickNest(dt) {
   }
   if (A.trick) { A.trick.t += dt; trickPose(o, A.trick, SIZE, petFx); if (A.trick.t >= A.trick.dur) A.trick = null; }
   if (!A.trick && !ptr && !toss && !p.asleep && p.joy >= 60) { A.selfT -= dt; if (A.selfT <= 0) { A.selfT = 40 + Math.random() * 40; const ks = Object.keys(PET_TRICKS).filter(knows); if (ks.length) doTrick(ks[(Math.random() * ks.length) | 0], true); } }
-  roamMove(dt, o, !!(A.trick || ptr || toss || game.k || sheetOpen()));
+  roamMove(dt, o, !!(A.trick || ptr || toss || game.k || fighting() || colouring() || sheetOpen()));
   if (toss && toss.reach && !toss.caught) { const left = toss.T - toss.t; if (left < 0.3) { o.lift += Math.sin(Math.PI * clamp(1 - left / 0.3, 0, 1) * 0.5) * 0.03; o.squash -= 0.05; } o.mood = 'idle'; }
   C.root.position.copy(A.off);
   camPose(); const target = roam.face ? world.localToWorld(roam.face.clone()) : toss && !toss.caught && !toss.landed ? berryMesh.position : camPos;
   A.yaw = turn(A.yaw, yawTo(A.off, target), Math.min(1, dt * 6)); C.root.rotation.y = A.yaw;
   if (popT < 1) { popT = Math.min(1, popT + dt * 2.5); const k = popT < 0.7 ? popT / 0.7 * 1.15 : 1.15 - (popT - 0.7) / 0.3 * 0.15; nest.scale.setScalar(Math.max(0.001, k)); }
   C.update(dt, T, o);
-  // the littles: near the Glimmerkin, hopping about now and then, doing their kind's trick, curled up at bedtime
+  // the littles: near the Glimmerkin, hopping about now and then, doing their kind's trick, curled up at bedtime.
+  // Out in the room they follow it in a line, along the way it went (hops and all), a few steps behind each other.
+  if (roam.on && C.root.visible) {
+    const last = trail[trail.length - 1];
+    if (!last || last.distanceTo(A.off) > 0.035) { if (last && last.distanceTo(A.off) > 0.6) { trail.length = 0; snapLittles = true; } trail.push(A.off.clone()); if (trail.length > 240) trail.shift(); }
+  }
+  if (away() && roam.on) followT = 3; else followT = Math.max(0, followT - dt);
+  const following = followT > 0 && !p.asleep && game.k !== 'seek' && !fighting() && trail.length > 1;
   LC.forEach((f, i) => {
     const lo = blank(), n = Math.max(1, LC.length - 1), a = -1.2 + 2.4 * i / n;
-    const want = p.asleep ? new THREE.Vector3(Math.sin(a) * 0.08, 0, Math.cos(a) * 0.05 + 0.02).add(away() ? new THREE.Vector3() : A.off) : f.home;
+    if (f.sortie) { f.sortie(dt, lo); f.c.root.position.copy(f.off); f.c.update(dt, T + i * 1.7, lo); return; }   // out on a job (Gloomfall)
+    let want = p.asleep ? new THREE.Vector3(Math.sin(a) * 0.08, 0, Math.cos(a) * 0.05 + 0.02).add(away() ? new THREE.Vector3() : A.off) : f.home;
+    if (following) { const k = Math.max(0, trail.length - 1 - (i + 1) * 4); want = trail[k].clone().add(new THREE.Vector3(Math.sin(i * 2.4) * 0.02, 0, Math.cos(i * 2.4) * 0.02)); if (snapLittles) f.off.copy(want); }
     if (!p.asleep && (f.hopT -= dt) < 0) { f.hopT = 6 + Math.random() * 10; f.home = homeSpot(i, LC.length).add(new THREE.Vector3((Math.random() - 0.5) * 0.05, 0, (Math.random() - 0.5) * 0.04)); }
-    const d = want.clone().sub(f.off), dist = d.length(); if (dist > 0.002) { f.off.addScaledVector(d.normalize(), Math.min(dist, 0.12 * dt)); lo.lift += Math.abs(Math.sin(T * 14 + i)) * 0.008; }
+    const d = want.clone().sub(f.off), dist = d.length(); if (dist > 0.002) { f.off.addScaledVector(d.normalize(), Math.min(dist, (following ? Math.max(0.3, dist * 3) : dist > 0.25 ? 0.5 : 0.12) * dt)); lo.lift += Math.abs(Math.sin(T * 14 + i)) * 0.008; }
     if (f.moodT > 0) { f.moodT -= dt; lo.mood = f.mood; }
     if (p.asleep) { lo.mood = 'sleep'; lo.squash = 0.1; }
     if (f.trick) { f.trick.t += dt; trickPose(lo, f.trick, LSIZE); if (f.trick.t >= f.trick.dur) f.trick = null; }
     f.c.root.position.copy(f.off); f.yaw = turn(f.yaw, yawTo(f.off, dist > 0.01 && !p.asleep ? world.localToWorld(want.clone()) : camPos), Math.min(1, dt * 5)); f.c.root.rotation.y = f.yaw;
     f.c.update(dt, T + i * 1.7, lo);
   });
+  snapLittles = false;
   for (const g of EG) { const w = (g.e.warm || 0) / 100; g.mesh.material.emissiveIntensity = w * 0.5; g.mesh.position.y = g.home.y + (w > 0.5 ? Math.abs(Math.sin(T * 8)) * 0.004 * w : 0); g.mesh.rotation.z = w > 0.3 ? Math.sin(T * 12) * 0.12 * w : 0; }
 }
 function tick(dt) {
@@ -418,7 +438,7 @@ function tick(dt) {
   p.belly = Math.max(0, p.belly - dt / 360); p.joy = Math.max(0, p.joy - dt / 280); p.rest = Math.min(100, p.rest + dt / (p.asleep ? 4 : 60));
   if ((saveT += dt) > 5) { saveT = 0; save(); hud(); }
   tickAnims(dt);
-  if (questActive()) questTick(dt, T); else { tickNest(dt); tickPlay(dt); }
+  if (questActive()) questTick(dt, T); else { tickNest(dt); tickPlay(dt); tickGloomfall(dt); tickColour(dt); }
   tickArrow();
   tickParts(dt); tickFloats(dt); tickToss(dt);
 }
@@ -444,7 +464,7 @@ const touch = $('#touch');
 touch.addEventListener('pointerdown', e => {
   if (mode === 'menu') return; audio(); e.preventDefault();
   if (ptr) return;
-  if (!questActive() && playTap(e.clientX, e.clientY)) return;      // a tap that finds the Glimmerkin or an egg touch.setPointerCapture && touch.setPointerCapture(e.pointerId);
+  if (!questActive() && (gfTap(e.clientX, e.clientY) || playTap(e.clientX, e.clientY))) return;      // a tap that finds the Glimmerkin or an egg touch.setPointerCapture && touch.setPointerCapture(e.pointerId);
   const w = whatAt(e.clientX, e.clientY) || {};
   ptr = Object.assign({ id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t0: T, path: [{ x: e.clientX, y: e.clientY }], moved: 0, acc: 0, big: false }, w);
   A.hugT = 0;
@@ -476,7 +496,7 @@ function endPtr(e) {
   if (q.what === 'egg') { if (q.moved < 10) toast('An egg, ' + (q.egg.e.warm || 0) + ' warm of 100. Rub it with a finger to warm it.', 2600); return; }
   if (q.what) return;
   if (q.moved < 12) return;
-  const k = shapeOf(q.path); if (k) doTrick(k, false);
+  const k = shapeOf(q.path); if (k && fighting()) gfBurst(k); else if (k) doTrick(k, false);
   else toast('Draw a circle, a zigzag, a swipe up or down, a heart, a star, a spiral or a swipe across.', 2600);
 }
 touch.addEventListener('pointerup', endPtr);
@@ -497,6 +517,8 @@ bb.addEventListener('pointerup', e => {
 $('#berry-change').addEventListener('click', e => { e.stopPropagation(); const have = ELS.filter(k => S.pantry[k] > 0); if (have.length < 2) return; berryEl = have[(have.indexOf(berryEl) + 1) % have.length]; hud(); });
 
 /* ---------- AR ---------- */
+let colourHeld = null, hasCam = false, camBinding = null, camFB = null, camT = 0, lastAny = null;
+const camPx = new Uint8Array(4 * 36);
 let xrSession = null, hitSource = null, lastHit = null, anchor = null, arOK = false, scanSources = [], scanT = 0, scanN = 0, hasDepth = false;
 const mHit = new THREE.Matrix4(), pHit = new THREE.Vector3(), nHit = new THREE.Vector3(), qHit = new THREE.Quaternion(), sHit = new THREE.Vector3();
 /* A hit test result into the room map, in the nest's frame. */
@@ -520,7 +542,7 @@ async function startAR() {
   audio();
   try {
     const s = await navigator.xr.requestSession('immersive-ar', {
-      requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay', 'anchors', 'depth-sensing'], domOverlay: { root: $('#overlay') },
+      requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay', 'anchors', 'depth-sensing', 'camera-access'], domOverlay: { root: $('#overlay') },
       depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] }
     });
     renderer.xr.setReferenceSpaceType('local'); await renderer.xr.setSession(s);
@@ -535,12 +557,14 @@ async function startAR() {
     $('#menu').classList.add('off'); setHud(); $('#move').hidden = false; $('#place-hint').classList.add('on');
     if (!s.domOverlayState) toast('This phone has no overlay for AR, so the buttons will not show.', 4000);
     try { hasDepth = s.enabledFeatures ? s.enabledFeatures.includes('depth-sensing') : !!s.depthUsage; } catch (e) { hasDepth = false; }
+    hasCam = s.enabledFeatures ? s.enabledFeatures.includes('camera-access') : true; camBinding = null;
   } catch (e) { toast('AR could not start: ' + (e && e.message || e), 4000); }
 }
 function xrFrame(frame) {
   const ref = renderer.xr.getReferenceSpace(); if (!ref) return;
   if (hitSource) {
-    const rs = frame.getHitTestResults(hitSource); lastHit = null;
+    const rs = frame.getHitTestResults(hitSource); lastHit = null; lastAny = null;
+    if (rs.length) { const pa = rs[0].getPose(ref); if (pa) lastAny = new THREE.Vector3().setFromMatrixPosition(mHit.fromArray(pa.transform.matrix)); }
     for (const r of rs) { const pose = r.getPose(ref); if (!pose) continue; const m = pose.transform.matrix; if (m[5] > 0.75) { lastHit = { result: r, pose }; break; } } // a flat, upward-facing surface
     reticle.visible = !placed && !!lastHit; if (lastHit) reticle.matrix.fromArray(lastHit.pose.transform.matrix);
     $('#place-hint').textContent = lastHit ? 'Tap to put ' + (questActive() ? 'the world' : S.pet.name) + ' here' : 'Move your phone slowly over a table or the floor';
@@ -557,6 +581,28 @@ function xrFrame(frame) {
   // the real world's depth, so real things cover the Glimmerkin
   if (hasDepth) { const vp = frame.getViewerPose(ref), bl = xrSession && xrSession.renderState.baseLayer; if (vp && vp.views.length && bl) depth.update(frame, vp.views[0], bl.framebufferWidth, bl.framebufferHeight); }
   if (placed && !questActive()) roomHint(); else $('#room-hint').classList.remove('on');
+  // Colour Feast: the colour in the middle of the camera's picture, a few times a second
+  if (colouring() && hasCam && (camT += 1) % 6 === 0) readCamera(frame, ref);
+}
+/* The middle 6 by 6 pixels of the camera image (WebXR raw camera access), averaged. */
+function readCamera(frame, ref) {
+  try {
+    const vp = frame.getViewerPose(ref), view = vp && vp.views[0]; if (!view || !view.camera) { hasCam = false; return; }
+    const gl = renderer.getContext(); if (!camBinding) camBinding = new XRWebGLBinding(xrSession, gl);
+    const tex = camBinding.getCameraImage(view.camera); if (!tex) return;
+    const prev = gl.getParameter(gl.FRAMEBUFFER_BINDING); if (!camFB) camFB = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, camFB); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) { gl.readPixels((view.camera.width >> 1) - 3, (view.camera.height >> 1) - 3, 6, 6, gl.RGBA, gl.UNSIGNED_BYTE, camPx); averagePx(); }
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0); gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
+  } catch (e) { hasCam = false; toast('The camera\'s colours could not be read on this phone.', 3000); }
+}
+function averagePx() { let r = 0, g = 0, b = 0; for (let i = 0; i < 36; i++) { r += camPx[i * 4]; g += camPx[i * 4 + 1]; b += camPx[i * 4 + 2]; } colourSample(Math.round(r / 36), Math.round(g / 36), Math.round(b / 36)); }
+/* Where the ring points: the real surface under it in AR, the pretend room in the preview, or just ahead. */
+function ringPoint() {
+  camPose(); const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camQ);
+  if (mode === 'ar' && lastAny) return lastAny.clone().addScaledVector(fwd, -0.04);
+  if (mode === 'preview') { ray.setFromCamera(new THREE.Vector2(0, 0), camera); const g = world.getObjectByName('preview-room'), list = [table].concat(g && g.visible ? g.userData.occluders : []); const h = ray.intersectObjects(list, false); if (h.length) return h[0].point.clone().addScaledVector(fwd, -0.03); }
+  return camPos.clone().addScaledVector(fwd, 0.7);
 }
 function roomHint() {
   const el = $('#room-hint'), flats = room.surfs.filter(s => s.cells.size >= 3 && s.kind !== 'nest').length, walls = room.walls.length;
@@ -582,11 +628,21 @@ function giggleAt(p) {
   [0, 0.11, 0.22, 0.36].forEach((a, i) => { const o = ac.createOscillator(), g = ac.createGain(), f = 900 + i * 120 + Math.random() * 60; o.type = 'sine'; o.frequency.setValueAtTime(f, t + a); o.frequency.exponentialRampToValueAtTime(f * 1.4, t + a + 0.08); g.gain.setValueAtTime(0.0001, t + a); g.gain.exponentialRampToValueAtTime(vol, t + a + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + a + 0.09); o.connect(g).connect(sp || ac.destination); o.start(t + a); o.stop(t + a + 0.1); });
 }
 
+/* A gloom's growl from where it is (a chitter when soft). */
+function growlAt(p, soft) {
+  const ac = audio(); if (!ac) return; camPose(); const rel = p.clone().sub(camPos), dist = rel.length(); rel.applyQuaternion(camQ.clone().invert());
+  const pan = clamp(rel.x / Math.max(0.3, dist) * 1.4, -1, 1), vol = clamp((soft ? 0.08 : 0.16) / Math.max(0.5, dist), 0.02, 0.16), t = ac.currentTime;
+  const sp = ac.createStereoPanner ? ac.createStereoPanner() : null; if (sp) { sp.pan.value = pan; sp.connect(ac.destination); }
+  const o = ac.createOscillator(), g = ac.createGain(); o.type = 'sawtooth'; o.frequency.setValueAtTime(soft ? 260 : 110, t); o.frequency.exponentialRampToValueAtTime(soft ? 180 : 60, t + (soft ? 0.25 : 0.6));
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.04); g.gain.exponentialRampToValueAtTime(0.0001, t + (soft ? 0.3 : 0.7)); o.connect(g).connect(sp || ac.destination); o.start(t); o.stop(t + 0.75);
+}
+
 /* ---------- an arrow at the edge of the screen when it is out of sight ---------- */
 function tickArrow() {
   const el = $('#arrow');
-  if (mode === 'menu' || questActive() || !placed || (game.k === 'seek') || !C.root.visible) { el.classList.remove('on'); return; }
-  const at = head(), s = toScreen(at), W = window.innerWidth, H = window.innerHeight, m = 40;
+  const foe = fighting() ? threat() : null; el.classList.toggle('threat', !!foe);
+  if (mode === 'menu' || questActive() || !placed || (game.k === 'seek') || (!foe && (fighting() || !C.root.visible))) { el.classList.remove('on'); return; }
+  const at = foe || head(), s = toScreen(at), W = window.innerWidth, H = window.innerHeight, m = 40;
   const inside = s.front && s.x > 0 && s.x < W && s.y > 70 && s.y < H - 60;
   if (inside) { el.classList.remove('on'); return; }
   let dx = s.x - W / 2, dy = s.y - H / 2; if (!s.front) { dx = -dx; dy = -dy; if (Math.abs(dx) < 1 && Math.abs(dy) < 1) dy = 1; }
@@ -598,7 +654,7 @@ function tickArrow() {
 }
 
 /* ---------- the HUD for the nest and for a quest ---------- */
-function setHud() { const q = questActive(); $('#come').hidden = q || !roam.on; document.body.classList.toggle('questing', q); $('#hud').classList.toggle('on', mode !== 'menu'); $('#nest-ui').hidden = q; $('#quest-ui').hidden = !q; nest.visible = !q; table.visible = rim.visible = mode !== 'ar' && !q; }
+function setHud() { const q = questActive(); $('#come').hidden = q || !roam.on || fighting(); document.body.classList.toggle('questing', q); $('#hud').classList.toggle('on', mode !== 'menu'); $('#nest-ui').hidden = q; $('#quest-ui').hidden = !q; nest.visible = !q; table.visible = rim.visible = mode !== 'ar' && !q; }
 
 /* ---------- where to? ---------- */
 function rollPortals(force) {
@@ -625,7 +681,7 @@ function openWhere() {
 function goQuest(pt) {
   const party = S.party.map(id => S.littles.find(l => l.id === id)).filter(Boolean);
   if (mode === 'ar') { roomYaw = world.rotation.y; faceCamera(); }   // the board faces you; the room's frame turns back afterwards
-  toss = null; scene.remove(berryMesh); A.trick = null; stopGame(true); roamHome();
+  toss = null; scene.remove(berryMesh); A.trick = null; stopGame(true); stopColour(); if (fighting()) endGloomfall(); roamHome();
   startQuest(pt, party);
   setHud(); aimFor();
 }
@@ -640,14 +696,17 @@ function preview() {
 }
 function leave() {
   if (xrSession) { xrSession.end(); return; }
-  stopGame(true); roam.on = false; previewRoom(room, world, false); room.reset(); roamHome(); setHud();
+  stopGame(true); stopColour(); if (fighting()) endGloomfall(); roam.on = false; previewRoom(room, world, false); room.reset(); roamHome(); setHud();
   mode = 'menu'; aim('menu'); placed = true; world.visible = true; world.position.set(0, 0, 0); world.rotation.y = 0; scene.background = BG; reticle.visible = false;
   $('#menu').classList.remove('off'); setHud(); $('#place-hint').classList.remove('on'); closeSheet(); save();
 }
 $('#start-ar').addEventListener('click', startAR);
 $('#start-preview').addEventListener('click', preview);
 $('#leave').addEventListener('click', e => { e.stopPropagation(); leave(); });
-$('#move').addEventListener('click', e => { e.stopPropagation(); stopGame(true); placed = false; world.visible = false; anchor = null; $('#place-hint').classList.add('on'); });
+$('#move').addEventListener('click', e => { e.stopPropagation(); stopGame(true); if (fighting()) endGloomfall(); placed = false; world.visible = false; anchor = null; $('#place-hint').classList.add('on'); });
+$('#cf-catch').addEventListener('click', e => { e.stopPropagation(); audio(); eatIt(); });
+$('#cf-done').addEventListener('click', e => { e.stopPropagation(); stopColour(); });
+$('#gf-lits').addEventListener('click', e => { const b = e.target.closest('[data-id]'); if (b) { e.stopPropagation(); pickLittle(b.dataset.id); } });
 $('#come').addEventListener('click', e => { e.stopPropagation(); audio(); callIt(); });
 $('#play').addEventListener('click', e => { e.stopPropagation(); audio(); openPlay(); });
 function callIt() {
@@ -658,15 +717,20 @@ function callIt() {
 /* The Play sheet: hide and seek, the egg hunt, and roaming on or off. */
 function openPlay() {
   const p = S.pet, j = S.j, nm = esc(p.name);
-  const rows = game.k ? '<button class="row" data-do="stop"><b>Stop the game</b><small>' + (game.k === 'seek' ? 'Call ' + nm + ' out of hiding.' : 'Leave the eggs that are left.') + '</small></button>'
+  const rows = fighting() ? '<button class="row" data-do="gfstop"><b>Stop Gloomfall</b><small>The glooms slink back into the walls.</small></button>' : game.k ? '<button class="row" data-do="stop"><b>Stop the game</b><small>' + (game.k === 'seek' ? 'Call ' + nm + ' out of hiding.' : 'Leave the eggs that are left.') + '</small></button>'
     : '<button class="row" data-do="seek"><b>Hide and seek</b><small>Cover your eyes and count to ten while ' + nm + ' hides somewhere in the room: under a table, behind the sofa. Listen for its giggle, then find it with the phone.' + (j.seekBest ? ' Best: ' + j.seekBest + ' s.' : '') + '</small></button>' +
+      '<button class="row" data-do="gloom"><b>Gloomfall</b><small>Rifts tear open in your walls and glooms crawl out across the room for the nest. Tap a gloom to send a little flying at it: each gloom is weak to one kind and scares another. Draw a shape and ' + nm + ' bursts with light.' + (j.gloomfall ? ' Won ' + j.gloomfall + '.' : '') + '</small></button>' +
+      '<button class="row" data-do="colour"><b>Colour Feast</b><small>' + nm + ' eats the colours of real things. Point the ring at a green plant, a blue mug, a red jumper. What it eats changes how it looks. Three colours a day to find, for stardust and an egg.</small></button>' +
       '<button class="row" data-do="eggs"><b>Egg hunt</b><small>' + nm + ' hides five glimmer eggs around the room. Each one you find is stardust and a berry.</small></button>';
   const roamRow = '<button class="row" data-do="roam"><b>' + (roam.on ? 'Keep it near the nest' : 'Roam the room') + '</b><small>' + (roam.on ? 'Now it wanders the room by itself: hopping between the floor, tables and seats, and up the walls.' : 'Let it wander the room by itself.') + (mode === 'preview' ? ' On this screen the room is a pretend one.' : '') + '</small></button>';
   openSheet('<h2>Play</h2><p>' + (mode === 'ar' ? (hasDepth ? 'This phone can see depth, so real furniture hides ' + nm + '.' : 'This phone has no depth sensing, so ' + nm + ' shows through furniture, but it still hides under tables and behind you.') : 'In the preview the room is pretend: a table, a stool and a wall.') + '</p>' + rows + roamRow + '<div class="btns"><button class="ghost" data-do="x">Not now</button></div>', {
     x: closeSheet,
     stop: () => { closeSheet(); stopGame(); },
-    seek: () => { closeSheet(); ensureRoom(); startSeek(); },
-    eggs: () => { closeSheet(); ensureRoom(); startEggs(5); },
+    gfstop: () => { closeSheet(); endGloomfall(); },
+    gloom: () => { closeSheet(); stopColour(); ensureRoom(); startGloomfall(); },
+    colour: () => { closeSheet(); startColour(); },
+    seek: () => { closeSheet(); stopColour(); ensureRoom(); startSeek(); },
+    eggs: () => { closeSheet(); stopColour(); ensureRoom(); startEggs(5); },
     roam: () => { closeSheet(); setRoam(!roam.on); }
   });
 }
@@ -707,6 +771,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) save(
 
 /* ---------- the quest module gets what it needs from here ---------- */
 initRoam({ THREE, world, A, room, C: () => C, S: () => S, T: () => T, camPose, get camPos() { return camPos; }, get camQ() { return camQ; }, setMood, floatText, head, burst, sfx, toast });
+initColour({ scene, A, S: () => S, mode: () => mode, camOK: () => hasCam, ringPoint, glowSprite, burst, sfx, toast, floatText, head, setMood, taste, save, hud, rebuild, localDay, RNG, ELS, EL_HUE, NEST_ROOM });
+initGloomfall({ world, A, room, C: () => C, S: () => S, LC: () => LC, T: () => T, rayAt, toScreen, burst, sfx, toast, floatText, anim, save, hud, gainXp, setMood, head, growlAt, esc, GLOOMS, KINDS, EL_HUE });
 initPlay({ world, A, room, C: () => C, S: () => S, camPose, get camPos() { return camPos; }, get camQ() { return camQ; }, viewCam, rayAt, setMood, floatText, head, burst, sfx, toast, anim, save, hud, gainXp,
   hiddenFromCam, giggleAt, questActive, mode: () => mode, ELS, BERRY });
 initQuest({
@@ -722,6 +788,7 @@ renderer.setAnimationLoop((time, frame) => {
   if (mode === 'menu') { T += dt; tickAnims(dt); C.root.rotation.y = Math.sin(T * 0.4) * 0.5; C.update(dt, T, {}); LC.forEach((f, i) => f.c.update(dt, T + i, {})); }
   else tick(dt);
   renderer.render(scene, camera);
+  if (mode === 'preview' && colouring() && (camT += 1) % 6 === 0) { const gl = renderer.getContext(), px = new Uint8Array(4); gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); if (colourHeld) colourSample(...colourHeld); else colourSample(px[0], px[1], px[2]); }
 });
 
 /* For the browser test: read the state, find things on screen, and play a quest. */
@@ -738,5 +805,10 @@ window.__glim = {
   setRoam, openPlay, startSeek: () => { ensureRoom(); return startSeek(); }, startEggs: () => { ensureRoom(); return startEggs(5); },
   goSurf(id) { const s = room.byId(id); const c = room.cellsOf(s)[0]; goTo(s, room.cellPos(s, c)); }, cling() { const w = room.walls[0]; import('./roam.js').then(m => m.clingTo(w, surfNow())); },
   berry: () => toss ? { ...world.worldToLocal(berryMesh.position.clone()), reach: toss.reach, landed: toss.landed, fetch: !!toss.fetch, surf: toss.surf ? toss.surf.id : null } : null,
-  think(n) { roam.brainT = n || 0; }, arrow: () => $('#arrow').classList.contains('on'), skip(t) { game.t += t; }
+  think(n) { roam.brainT = n || 0; },
+  gf: () => ({ on: fall.on, wave: fall.wave, phase: fall.phase, light: fall.light, toSpawn: fall.toSpawn, rifts: fall.rifts.length, glooms: fall.glooms.filter(g => !g.dead).map(g => ({ gi: g.gi, ...toScreen(world.localToWorld(g.p.clone().add(new THREE.Vector3(0, g.m.userData.s, 0)))) })) }),
+  startGloomfall: () => { ensureRoom(); return startGloomfall(); }, gfSkip(t) { fall.t += t; fall.spawnT = 0; },
+  colour: () => ({ on: colouring(), el: feast.el, label: feast.label, wisp: !!feast.wisp, day: S.colour }), startColour, eatIt, colourSample,
+  colourHold(rgb) { colourHeld = rgb; colourSample(...rgb); }, littles: () => LC.map(f => ({ x: f.off.x, y: f.off.y, z: f.off.z })),
+  addLittle(kind) { S.littles.push(newLittle(kind, RNG(7 + S.littles.length))); rebuild(); }, arrow: () => $('#arrow').classList.contains('on'), skip(t) { game.t += t; }
 };

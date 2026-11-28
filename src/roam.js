@@ -42,12 +42,12 @@ export function goTo(s, p, o) {
   if (o.then) M.plan.push({ k: 'do', fn: o.then });
 }
 function hopOK(b, a, s) { if (!b) return false; const dy = (s.y + s.shift.y) - (a.y + a.shift.y); return b.d < 1.3 && dy < 1.2 && dy > -1.6; }
-function routeTo(a, b) {
+export function routeTo(a, b) {
   const R = room(), d = R.bridge(a, b); if (hopOK(d, a, b)) return [Object.assign(d, { s: b.id })];
   const f = R.floor(); if (f && f !== a && f !== b) { const x = R.bridge(a, f), y = R.bridge(f, b); if (hopOK(x, a, f) && hopOK(y, f, b)) return [Object.assign(x, { s: f.id }), Object.assign(y, { s: b.id })]; }
   return null;
 }
-function nearestCell(s, p) { let best = null, bd = 1e9; for (const c of s.cells.values()) { const q = room().cellPos(s, c); const d = Math.hypot(q.x - p.x, q.z - p.z) + Math.abs(q.y - p.y) * 0.5; if (d < bd) { bd = d; best = q; } } return best; }
+export function nearestCell(s, p) { let best = null, bd = 1e9; for (const c of s.cells.values()) { const q = room().cellPos(s, c); const d = Math.hypot(q.x - p.x, q.z - p.z) + Math.abs(q.y - p.y) * 0.5; if (d < bd) { bd = d; best = q; } } return best; }
 function nearestSurf(p) { let best = null, bd = 1e9; for (const s of room().surfs) { const q = nearestCell(s, p); if (!q) continue; const d = q.distanceTo(p); if (d < bd) { bd = d; best = s; } } return best; }
 /* Up onto a wall: hop from the nearest cell of the surface below and cling there, facing the room. */
 export function clingTo(w, from) { const R = room(); stop(); const c = nearestCell(from, w.p); goTo(from, c); M.plan.push({ k: 'hop', to: w.p.clone().addScaledVector(w.n, 0.035), wall: { n: w.n.clone(), from: from.id } }); M.plan.push({ k: 'wait', len: rand(4, 8) }); M.plan.push({ k: 'do', fn: () => { const back = R.byId(from.id); if (back) goTo(back, nearestCell(back, w.p)); } }); }
