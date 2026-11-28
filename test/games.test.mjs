@@ -44,39 +44,68 @@ await E(() => window.__glim.goSurf(window.__glim.room().surfs.find(s => s.kind =
 // Gloomfall
 await page.click('#play'); await page.waitForTimeout(400);
 check(/Gloomfall/.test(await page.textContent('#sheet')) && /Colour Feast/.test(await page.textContent('#sheet')), 'the Play sheet offers Gloomfall and Colour Feast');
-await page.click('#sheet.on button[data-do="gloom"]'); await page.waitForTimeout(500);
+await page.click('#sheet.on button[data-do="gloom"]'); await page.waitForTimeout(600);
 let g = await E(() => window.__glim.gf());
-check(g.on && g.rifts >= 1, 'Gloomfall opens ' + g.rifts + ' rift(s) in the wall');
-check(await page.isVisible('#gf-top') && (await page.locator('#gf-lits .lit').count()) === (await E(() => window.__glim.S.littles.length)), 'the HUD shows the wave, the nest\'s lights and every little');
+check(g.on && g.rifts.length >= 2 && g.rifts.every(r => r.wall), 'Gloomfall opens ' + g.rifts.length + ' rifts in the wall');
+check(g.rifts.every(r => r.up[0] * r.n[0] + r.up[1] * r.n[1] + r.up[2] * r.n[2] > 0.99), 'each rift lies flat on the wall, facing out of it');
+check(g.lives === 5 && /♥♥♥♥♥/.test(await page.textContent('#gf-top')), 'you have five lives');
+check((await page.locator('#gf-lits .lit').count()) === (await E(() => window.__glim.S.littles.length)) + 1, 'the lights to fire: the Glimmerkin\'s and every little\'s');
 check(await page.isHidden('#berry'), 'the berry button is out of the way');
-await E(() => window.__glim.gfSkip(3)); await page.waitForTimeout(1500);
+check(Number(await page.$eval('#gf-dark', e => getComputedStyle(e).opacity)) > 0.2, 'the room goes dark at the edges');
+const home0 = await pet();
+await E(() => window.__glim.gfSkip(5)); await page.waitForTimeout(2500);
 g = await E(() => window.__glim.gf());
-check(g.phase === 'wave' && g.glooms.length >= 1, 'a gloom crawls out (' + g.glooms.length + ')');
+check(g.phase === 'wave' && g.glooms.length >= 1, 'a gloom squeezes out of a rift (' + g.glooms.map(z => z.kind + ':' + z.step).join(', ') + ')');
 await page.screenshot({ path: SHOTS + '/games-2-gloomfall.png' });
+await page.waitForFunction(() => window.__glim.gf().glooms.some(z => z.py < -0.3), null, { timeout: 25000 }).catch(() => { });
+g = await E(() => window.__glim.gf());
+check(g.glooms.some(z => z.py < -0.3), 'it crawls down the wall to the floor (' + g.glooms.map(z => z.py.toFixed(2)).join(', ') + ')');
+const home1 = await pet();
+check(Math.hypot(home1.x, home1.z) < 0.35 && Math.abs(home1.y) < 0.03, 'the Glimmerkin stays home at the nest instead of running to the rifts');
+
+// glooms fight back: a hunter leaps at you, and costs a life
+await E(() => window.__glim.gfSpawnNow('hunter'));
+let lost = false; const tl = Date.now();
+while (Date.now() - tl < 120000 && !lost) { await page.waitForTimeout(500); g = await E(() => window.__glim.gf()); lost = g.lives < 5 || !g.on; }
+check(lost && g.lives < 5, 'left alone, the glooms hurt you: ' + g.lives + ' lives left');
+await E(() => window.__glim.gfGod(true));   // practice mode from here: the slow test browser keeps its lives
+check((await E(() => window.__glim.gf())).on, 'the game goes on after a hit');
 
 // a drawn shape: a burst of light from the Glimmerkin
-const circle = Array.from({ length: 41 }, (_, i) => [200 + Math.cos(i / 40 * Math.PI * 2) * 60, 330 + Math.sin(i / 40 * Math.PI * 2) * 60]);
+const circle = Array.from({ length: 41 }, (_, i) => [200 + Math.cos(i / 40 * Math.PI * 2) * 50, 600 + Math.sin(i / 40 * Math.PI * 2) * 50]);   // over the empty front of the floor
 await page.mouse.move(...circle[0]); await page.mouse.down(); for (const [x, y] of circle.slice(1)) await page.mouse.move(x, y, { steps: 2 }); await page.mouse.up();
 await page.waitForTimeout(200);
-check(/burst/i.test(await page.textContent('#gf-top')), 'drawing a shape bursts, then waits to recharge (' + (await page.textContent('#gf-top')) + ')');
+check(/burst in/i.test(await page.textContent('#gf-top')), 'drawing a shape bursts, then waits to recharge');
 
-// play it out: tap each gloom as it comes; littles fly at them
-let sent = 0, beatenWave = 0, t0 = Date.now();
-while (Date.now() - t0 < 150000) {
+// a spitter finds a spot and spits dark orbs at you
+await E(() => window.__glim.gfSpawnNow('spitter'));
+await page.waitForFunction(() => window.__glim.gf().orbs.length > 0 || !window.__glim.gf().on, null, { timeout: 90000 }).catch(() => { });
+check((await E(() => window.__glim.gf())).orbs.length > 0, 'a spitter spits dark orbs at you');
+await page.screenshot({ path: SHOTS + '/games-3a-orb.png' });
+
+// pick a little's light, and fight it out: tap glooms and orbs as they come (practice mode keeps the lives, so the
+// slow test browser can finish; the life lost above shows the danger is real)
+await E(() => window.__glim.gfGod(true));
+const lid = await E(() => window.__glim.S.littles[0].id);
+await page.click('#gf-lits .lit[data-id="' + lid + '"]'); check((await E(() => window.__glim.gf())).sel === lid, 'tapping a little picks its light');
+let shots = 0, waves = 0, sawBoss = false, sawOrb = false; const t0 = Date.now();
+while (Date.now() - t0 < 240000) {
   g = await E(() => window.__glim.gf()); if (!g.on) break;
-  if (g.phase === 'rest') { await E(() => window.__glim.gfSkip(6)); await page.waitForTimeout(200); continue; }
-  const v = g.glooms.find(z => z.front && z.x > 10 && z.x < 390 && z.y > 190 && z.y < 700);
-  if (v) { await page.mouse.click(v.x, v.y); sent++; }
-  if (g.toSpawn > 0) await E(() => window.__glim.gfSkip(0));
-  await page.waitForTimeout(350);
-  if (g.wave > beatenWave) beatenWave = g.wave;
-  if (sent === 3) await page.screenshot({ path: SHOTS + '/games-3-sortie.png' });
+  waves = Math.max(waves, g.wave); sawBoss = sawBoss || g.boss; sawOrb = sawOrb || g.orbs.length > 0;
+  if (g.phase === 'rest') { await E(() => window.__glim.gfSkip(7)); await page.waitForTimeout(200); continue; }
+  const o = g.orbs.find(z => z.front && z.y > 190 && z.y < 700);
+  const v = o || g.glooms.find(z => z.front && z.born > 0.7 && z.x > 10 && z.x < 390 && z.y > 190 && z.y < 700);
+  if (v) { await page.mouse.click(v.x, v.y); shots++; if (shots % 4 === 0) { const ids = await E(() => ['glimmer'].concat(window.__glim.S.littles.map(l => l.id))); await page.click('#gf-lits .lit[data-id="' + ids[shots / 4 % ids.length] + '"]'); } }
+  if (g.queue > 0) await E(() => window.__glim.gfSkip(0));
+  if (shots === 6) await page.screenshot({ path: SHOTS + '/games-3-fight.png' });
+  if (g.boss && !sawBoss) await page.screenshot({ path: SHOTS + '/games-3b-boss.png' });
+  await page.waitForTimeout(250);
 }
 const st = await E(() => ({ s: window.__glim.gf(), dust: window.__glim.S.dust, wins: window.__glim.S.j.gloomfall, toast: document.querySelector('#toast').textContent }));
-check(!st.s.on, 'Gloomfall ends (' + st.toast + ')');
-check(beatenWave === 3 && st.wins === 1, 'all three waves are beaten and it counts as a win (' + beatenWave + ' waves, wins ' + st.wins + ')');
+check(sawBoss, 'the last wave brings the Gloom Mother');
+check(!st.s.on && waves === 3 && st.wins === 1, 'all three waves beaten: a win (' + st.toast + ')');
 check(st.dust > 0, 'winning pays stardust (' + st.dust + ')');
-check(await page.isVisible('#berry'), 'the nest HUD comes back');
+check(await page.isVisible('#berry') && Number(await page.$eval('#gf-dark', e => getComputedStyle(e).opacity)) < 0.05, 'the lights come back and the nest HUD returns');
 
 // Colour Feast
 await page.waitForTimeout(2500);

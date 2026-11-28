@@ -1,20 +1,30 @@
-/* Gloomfall: rifts tear open on the room's real walls (or in the floor, far off, when no wall has been seen), and
-   glooms crawl out, down to the floor and across the room's real surfaces towards the nest. Tap a gloom to send a
-   little flying across the room at it. As in the quests, each gloom is weak to one kind of little (one hit) and scares
-   another (who will not go). Draw a shape and the Glimmerkin bursts with light, stunning the glooms near it. Glooms
-   that reach the nest steal its light; lose all five and they win. Three waves, then the rifts seal.
-   Positions are in the nest's frame (the `world` group), as in src/room.js. */
+/* Gloomfall: the room goes dark, rifts crack open in the real walls (in the floor when no wall has been seen), and
+   glooms squeeze out, crawl down the wall and come for you and the nest.
+     creepers  sneak across the floor and furniture to the nest, and steal its light
+     hunters   stalk the floor towards you, then leap at your face
+     spitters  find a spot a couple of metres away and spit dark orbs at you
+     the Gloom Mother, in the last wave: huge, spits, calls hunters, and her weakness keeps changing
+   They move fast when you're not looking at them, and slowly when you are.
+   You fight with light from the phone: tap a gloom (or an orb) to fire. The littles, glowing in the nest, choose the
+   light: each gloom is weak to one kind (double damage) and scares another (no damage), as in the quests. A little's
+   light runs out and refills; the Glimmerkin's own white light never runs out but is weak. Draw a shape and the
+   Glimmerkin bursts with light from the nest, stunning everything near it.
+   You have five lives: a hunter that reaches you, an orb that hits you, or a creeper that reaches the nest costs one.
+   Three waves. Positions are in the nest's frame (the `world` group), as in src/room.js. */
 import * as THREE from 'three';
-import { routeTo, nearestCell, goTo, stop as stopRoam, roam } from './roam.js';
+import { routeTo, nearestCell } from './roam.js';
 
 let X = null;
-const F = { on: false, phase: null, wave: 0, waves: 3, t: 0, rifts: [], glooms: [], toSpawn: 0, spawnT: 0, light: 5, pick: null, burstCD: 0, petT: 0, seen: new Set(), used: new Set(), stats: { beaten: 0 } };
+const LIVES = 5, CHARGE = 3, RECHARGE = 2.6;
+const F = { on: false, phase: null, wave: 0, waves: 3, t: 0, rifts: [], glooms: [], orbs: [], beams: [], queue: [], spawnT: 0, lives: LIVES, sel: 'glimmer', charge: {}, burstCD: 0, hitT: 0, beatT: 0, threat: 0, seen: new Set(), used: new Set(), beaten: 0, god: false, boss: null };
 export const fall = F;
 export const fighting = () => F.on;
 export function initGloomfall(ctx) { X = ctx; }
 const $ = s => document.querySelector(s);
 const rand = (a, b) => a + Math.random() * (b - a);
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const camLocal = () => { X.camPose(); return X.world.worldToLocal(X.camPos.clone()); };
+const toWorld = p => X.world.localToWorld(p.clone());
 
 /* ---------- meshes ---------- */
 let glowTex = null;
@@ -24,227 +34,358 @@ function glow() {
   g.fillStyle = r; g.fillRect(0, 0, 64, 64); glowTex = new THREE.CanvasTexture(c); return glowTex;
 }
 function sprite(color, size, opacity) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow(), color, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending })); s.scale.setScalar(size); s.raycast = () => { }; return s; }
-function riftMesh(n) {
-  const g = new THREE.Group(), pts = [];
-  for (let i = 0; i < 18; i++) { const a = i / 18 * Math.PI * 2, r = (i % 2 ? 0.05 : 0.11) * (0.8 + Math.random() * 0.4); pts.push(new THREE.Vector2(Math.cos(a) * r * 0.7, Math.sin(a) * r * 1.3)); }
-  const crack = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(pts)), new THREE.MeshBasicMaterial({ color: 0x1a0630, side: THREE.DoubleSide }));
-  const rim = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(pts.map(p => p.clone().multiplyScalar(1.18)))), new THREE.MeshBasicMaterial({ color: 0xb057ff, side: THREE.DoubleSide, transparent: true, opacity: 0.9 }));
-  rim.position.z = -0.002; g.add(rim, crack); const s = sprite(0xa040ff, 0.45, 0.55); s.position.z = 0.02; g.add(s); g.userData = { rim, s };
-  g.lookAt(n); g.scale.setScalar(0.001); return g;
+/* A rift: a dark jagged hole with a violet rim, and cracks that spread out across the wall as it opens. Built in its
+   own plane (x right, y up, z out of the wall) and turned to lie flat on the wall. */
+function riftMesh(wall) {
+  const g = new THREE.Group(), pts = [], H = wall ? 1.35 : 1;
+  for (let i = 0; i < 22; i++) { const a = i / 22 * Math.PI * 2, r = (i % 2 ? 0.09 : 0.19) * rand(0.75, 1.25); pts.push(new THREE.Vector2(Math.cos(a) * r * 0.75, Math.sin(a) * r * H)); }
+  const hole = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(pts)), new THREE.MeshBasicMaterial({ color: 0x0a0214 }));
+  const rim = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(pts.map(p => p.clone().multiplyScalar(1.22)))), new THREE.MeshBasicMaterial({ color: 0x9a3cff, transparent: true, opacity: 0.95 }));
+  rim.position.z = 0.001; hole.position.z = 0.003; g.add(rim, hole);
+  const cracks = [];
+  for (let i = 0; i < 9; i++) {      // jagged cracks running out over the wall
+    const a = rand(0, Math.PI * 2), len = rand(0.3, 0.75), segs = [], n = 6; let x = Math.cos(a) * 0.15, y = Math.sin(a) * 0.18 * H;
+    segs.push(new THREE.Vector3(x, y, 0.002)); for (let k = 1; k <= n; k++) { const b = a + rand(-0.6, 0.6); x += Math.cos(b) * len / n; y += Math.sin(b) * len / n; segs.push(new THREE.Vector3(x, y, 0.002)); }
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(segs), new THREE.LineBasicMaterial({ color: 0xc77dff, transparent: true, opacity: 0.9 }));
+    line.geometry.setDrawRange(0, 0); g.add(line); cracks.push(line);
+  }
+  const s = sprite(0x8a2be2, 0.9, 0.5); s.position.z = 0.03; g.add(s);
+  g.userData = { rim, s, cracks, H }; g.scale.setScalar(0.001); return g;
 }
-function gloomMesh(gi, big) {
-  const G = X.GLOOMS[gi], col = new THREE.Color().setHSL(G.hue / 360, 0.55, 0.32), g = new THREE.Group(), s = big ? 0.075 : 0.05;
-  const body = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), new THREE.MeshToonMaterial({ color: col, emissive: new THREE.Color().setHSL(G.hue / 360, 0.8, 0.18) }));
-  body.scale.set(s, s * 1.15, s); body.position.y = s; g.add(body);
-  for (let i = 0; i < 5; i++) { const t = new THREE.Mesh(new THREE.ConeGeometry(s * 0.28, s * 0.5, 6), body.material); const a = i / 5 * Math.PI * 2; t.position.set(Math.cos(a) * s * 0.7, s * 0.25, Math.sin(a) * s * 0.7); t.rotation.x = Math.PI; g.add(t); }
-  for (const sd of [-1, 1]) { const e = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: 0xfff1a8 })); e.scale.set(s * 0.18, s * 0.26, s * 0.1); e.position.set(sd * s * 0.38, s * 1.25, s * 0.88); g.add(e); }
-  const aura = sprite(new THREE.Color().setHSL(G.hue / 360, 0.9, 0.5), s * 4, 0.35); aura.position.y = s; g.add(aura);
-  g.userData = { body, aura, s }; return g;
+function gloomMesh(gi, kind) {
+  const G = X.GLOOMS[gi], big = kind === 'boss', s = big ? 0.3 : kind === 'hunter' ? 0.095 : kind === 'spitter' ? 0.11 : 0.1;   // metres: as big as a cat, the Mother as big as a dog
+  const col = new THREE.Color().setHSL(G.hue / 360, 0.5, big ? 0.2 : 0.28), g = new THREE.Group();
+  const mat = new THREE.MeshToonMaterial({ color: col, emissive: new THREE.Color().setHSL(G.hue / 360, 0.8, 0.12) });
+  const body = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), mat); body.scale.set(s, s * (kind === 'hunter' ? 0.85 : 1.15), s * (kind === 'hunter' ? 1.3 : 1)); body.position.y = s; g.add(body);
+  for (let i = 0; i < (big ? 9 : 5); i++) { const t = new THREE.Mesh(new THREE.ConeGeometry(s * 0.28, s * 0.6, 6), mat); const a = i / (big ? 9 : 5) * Math.PI * 2; t.position.set(Math.cos(a) * s * 0.7, s * 0.25, Math.sin(a) * s * 0.7); t.rotation.x = Math.PI; g.add(t); }
+  if (kind === 'hunter') for (const sd of [-1, 1]) { const sp = new THREE.Mesh(new THREE.ConeGeometry(s * 0.15, s * 0.7, 5), mat); sp.position.set(sd * s * 0.5, s * 1.7, -s * 0.2); sp.rotation.z = -sd * 0.5; g.add(sp); }
+  const eyeCol = kind === 'creeper' ? 0xfff1a8 : 0xff3b3b, eyes = [];
+  for (const sd of [-1, 1]) { const e = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: eyeCol })); e.scale.set(s * 0.17, s * (kind === 'creeper' ? 0.26 : 0.12), s * 0.1); e.position.set(sd * s * 0.36, s * 1.3, s * 0.9); e.rotation.z = kind === 'creeper' ? 0 : sd * 0.4; g.add(e); eyes.push(e); const eg = sprite(eyeCol, s * 0.9, 0.7); eg.position.copy(e.position); g.add(eg); }
+  if (kind !== 'creeper') { const mouth = new THREE.Mesh(new THREE.TorusGeometry(s * 0.3, s * 0.06, 6, 12, Math.PI), new THREE.MeshBasicMaterial({ color: 0xffffff })); mouth.position.set(0, s * 0.85, s * 0.95); mouth.rotation.z = Math.PI; g.add(mouth); }
+  const aura = sprite(new THREE.Color().setHSL(G.hue / 360, 0.9, 0.45), s * 4, big ? 0.5 : 0.3); aura.position.y = s; g.add(aura);
+  g.userData = { body, aura, s, mat }; return g;
 }
+const orbGeo = new THREE.SphereGeometry(0.045, 14, 10);
 
-/* ---------- start, waves, end ---------- */
+/* ---------- start ---------- */
 export function startGloomfall() {
   if (F.on) return false;
   const R = X.room, S = X.S(), p = S.pet;
   if (p.asleep) { X.toast(p.name + ' is asleep. Wake it first.'); return false; }
-  // rifts: wall points well away from the nest, spread around it; else far edges of the floor
-  const cands = R.walls.filter(w => Math.hypot(w.p.x, w.p.z) > 0.8 && R.surfs.some(s => s.cells.size > 3 && s.y + s.shift.y < w.p.y - 0.05));
-  const rifts = [];
-  for (const w of cands.sort(() => Math.random() - 0.5)) { const a = Math.atan2(w.p.x, w.p.z); if (rifts.every(r => Math.abs(Math.atan2(Math.sin(a - r.a), Math.cos(a - r.a))) > 0.9)) rifts.push({ p: w.p.clone().addScaledVector(w.n, 0.01), n: w.n.clone(), a, wall: true }); if (rifts.length >= 2) break; }
+  const floor = R.floor(), fy = floor ? floor.y + floor.shift.y : -0.7, cam = camLocal(), fwd = camFwd();
+  // rifts: on real walls, at a height a gloom could squeeze out of, away from the nest, spread around the room,
+  // and the first one behind you or off to the side, so you have to turn round to find it
+  const walls = R.walls.filter(w => Math.hypot(w.p.x, w.p.z) > 0.7 && w.p.y > fy + 0.25 && w.p.y < fy + 1.6);
+  const rifts = [], ang = q => Math.atan2(q.x, q.z), far = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  const behind = w => { const d = V(w.p.x - cam.x, 0, w.p.z - cam.z).normalize(); return d.dot(fwd); };
+  for (const w of walls.slice().sort((a, b) => behind(a) - behind(b) + rand(-0.4, 0.4))) { const a = ang(w.p); if (rifts.every(r => far(a, r.a) > 0.8 && r.p.distanceTo(w.p) > 0.6)) rifts.push({ p: w.p.clone().addScaledVector(w.n, 0.006), n: w.n.clone(), a, wall: true }); if (rifts.length >= 3) break; }
   if (rifts.length < 2) {
-    const far = R.allCells().filter(q => q.s.kind !== 'nest' && Math.hypot(q.p.x, q.p.z) > 0.9 && R.edge(q.s, q.c)).sort(() => Math.random() - 0.5);
-    for (const q of far) { const a = Math.atan2(q.p.x, q.p.z); if (rifts.every(r => Math.abs(Math.atan2(Math.sin(a - r.a), Math.cos(a - r.a))) > 0.9)) rifts.push({ p: q.p.clone().add(V(0, 0.003, 0)), n: V(0, 1, 0), a, wall: false }); if (rifts.length >= 2) break; }
+    const cells = R.allCells().filter(q => q.s.kind !== 'nest' && Math.abs(q.p.y - fy) < 0.06 && Math.hypot(q.p.x, q.p.z) > 0.9).sort(() => Math.random() - 0.5);
+    for (const q of cells) { const a = ang(q.p); if (rifts.every(r => far(a, r.a) > 0.8)) rifts.push({ p: q.p.clone().add(V(0, 0.004, 0)), n: V(0, 1, 0), a, wall: false }); if (rifts.length >= 2) break; }
   }
-  if (!rifts.length) { X.toast('Look slowly around the room first: the floor, the walls. The glooms need somewhere to come from.', 3600); return false; }
-  F.on = true; F.wave = 0; F.light = 5; F.glooms = []; F.pick = null; F.burstCD = 0; F.used.clear(); F.stats.beaten = 0; F.t = 0;
-  F.rifts = rifts.map(r => { const m = riftMesh(r.n); m.position.copy(r.p); X.world.add(m); return Object.assign(r, { m, open: 0 }); });
-  stopRoam(); lits(); hud();
-  X.sfx('gate'); X.toast('The walls are cracking! Glooms are coming for the nest. Tap a gloom to send a little at it. Draw a shape and ' + p.name + ' bursts with light.', 5200);
-  for (const r of F.rifts) X.growlAt(X.world.localToWorld(r.p.clone()));
-  nextWave(2.5);
+  if (!rifts.length || !floor) { X.toast('Look slowly around the room first, at the floor and the walls. The glooms need somewhere to come from.', 3800); return false; }
+  Object.assign(F, { on: true, wave: 0, lives: LIVES, glooms: [], orbs: [], beams: [], queue: [], burstCD: 0, hitT: 0, threat: 0, beaten: 0, boss: null, sel: 'glimmer', t: 0 });
+  F.used.clear(); F.charge = {}; for (const l of S.littles) F.charge[l.id] = CHARGE;
+  F.rifts = rifts.map(r => {
+    const m = riftMesh(r.wall); m.position.copy(r.p); X.world.add(m);
+    // lie flat on the wall (or the floor): the rift's +z is the surface's normal
+    const q = new THREE.Quaternion().setFromUnitVectors(V(0, 0, 1), r.n); if (!r.wall) q.multiply(new THREE.Quaternion().setFromAxisAngle(V(0, 0, 1), rand(0, 6)));
+    m.quaternion.copy(q); return Object.assign(r, { m, open: 0, fy });
+  });
+  X.A.trick = null; X.setMood('sad', 2); X.stopRoam(); X.goHome();
+  F.dim = 1; atmosphere(true); chips(); hud();
+  X.sfx('gate'); X.toast('Something is scratching inside the walls… Tap glooms to blast them with light. Your littles choose the colour. Don\'t let them reach you or the nest.', 5600);
+  for (const r of F.rifts) X.growlAt(toWorld(r.p));
+  nextWave(4);
   return true;
 }
+function camFwd() { const f = V(0, 0, -1).applyQuaternion(X.camQ); f.applyAxisAngle(V(0, 1, 0), -X.world.rotation.y); f.y = 0; return f.lengthSq() > 1e-6 ? f.normalize() : V(0, 0, -1); }
+
+/* ---------- waves ---------- */
+const WAVES = [
+  ['creeper', 'creeper', 'hunter', 'creeper', 'hunter', 'creeper'],
+  ['hunter', 'creeper', 'spitter', 'hunter', 'creeper', 'hunter', 'spitter', 'creeper'],
+  ['boss', 'hunter', 'spitter', 'creeper', 'hunter', 'hunter', 'spitter', 'creeper', 'hunter']
+];
 function nextWave(delay) {
-  F.wave++; F.phase = 'rest'; F.t = -delay; F.toSpawn = 3 + F.wave * 2; F.spawnT = 0;
-  if (F.wave > 1) { F.light = Math.min(5, F.light + 1); X.toast('Wave ' + F.wave + ' of ' + F.waves + '. The nest glows a little brighter.', 2600); }
+  F.wave++; F.phase = 'rest'; F.t = -delay; F.queue = WAVES[F.wave - 1].slice(); F.spawnT = 0;
+  if (F.wave > 1) X.toast(F.wave === F.waves ? 'The walls are shaking. Something big is coming through…' : 'Wave ' + F.wave + ' of ' + F.waves + '. They\'re getting bolder.', 3000);
   hud();
 }
 function win() {
-  const S = X.S(), p = S.pet, dust = 15 + F.light * 5;
-  S.dust += dust; p.joy = Math.min(100, p.joy + 15); S.j.gloomfall = (S.j.gloomfall || 0) + 1;
+  const S = X.S(), p = S.pet, dust = 20 + F.lives * 6;
+  S.dust += dust; p.joy = Math.min(100, p.joy + 20); S.j.gloomfall = (S.j.gloomfall || 0) + 1; S.j.gloomBest = Math.max(S.j.gloomBest || 0, F.lives);
   for (const id of F.used) { const l = S.littles.find(z => z.id === id); if (l) l.xp = (l.xp || 0) + 1; }
-  X.gainXp(2); X.sfx('win'); X.setMood('happy', 3); X.A.trick = { k: 'spin', t: 0, good: true, dur: 1.4 };
-  for (const r of F.rifts) X.burst(X.world.localToWorld(r.p.clone()), 30, 'star', { v: 0.15, up: 0.1 });
-  X.toast('The rifts seal shut! ' + F.stats.beaten + ' glooms chased off, ' + F.light + ' of 5 lights kept. +' + dust + ' stardust, and every little who fought grew stronger.', 5200);
+  X.gainXp(3); X.sfx('win'); X.setMood('happy', 3); X.A.trick = { k: 'spin', t: 0, good: true, dur: 1.4 };
+  for (const r of F.rifts) X.burst(toWorld(r.p), 30, 'star', { v: 0.15, up: 0.1 });
+  X.toast('The rifts seal shut and the light comes back. ' + F.beaten + ' glooms beaten with ' + F.lives + ' of ' + LIVES + ' lives left. +' + dust + ' stardust, and every little who lent its light grew stronger.', 6000);
   end();
 }
 function lose() {
   const S = X.S(); S.pet.joy = Math.max(0, S.pet.joy - 10);
-  X.sfx('miss'); X.setMood('sad', 3);
-  X.toast('The glooms put out the nest\'s light and slip back through the rifts, giggling. Match each gloom with the kind it is weak to, and try again.', 5200);
+  X.sfx('miss'); X.setMood('sad', 3); flash(1.5);
+  X.toast('The dark closes in… The glooms giggle and slip back into the walls. Use each little\'s light on the glooms it\'s strong against, and keep turning round.', 6000);
   end();
 }
-export function endGloomfall() { if (F.on) { X.toast('The glooms slink back into the walls.', 2200); end(); } }
+export function endGloomfall() { if (F.on) { X.toast('The glooms slink back into the walls. For now.', 2400); end(); } }
 function end() {
   for (const g of F.glooms) X.world.remove(g.m);
-  for (const r of F.rifts) { const m = r.m; X.anim(0.6, u => m.scale.setScalar(Math.max(0.001, 1 - u))).then(() => X.world.remove(m)); }
-  for (const f of X.LC()) if (f.sortie) { f.sortie = null; }
-  F.glooms = []; F.rifts = []; F.on = false; F.phase = null; X.save(); X.hud(); hud();
+  for (const o of F.orbs) X.world.remove(o.m);
+  for (const b of F.beams) X.scene.remove(b.m);
+  for (const r of F.rifts) { const m = r.m; X.anim(0.8, u => m.scale.setScalar(Math.max(0.001, 1 - u))).then(() => X.world.remove(m)); }
+  Object.assign(F, { glooms: [], orbs: [], beams: [], rifts: [], on: false, phase: null, boss: null });
+  atmosphere(false); X.save(); X.hud(); hud();
+}
+
+/* ---------- the dark: lights dim, the screen's edges close in with the threat, a heartbeat quickens ---------- */
+let drone = null;
+function atmosphere(on) {
+  document.body.classList.toggle('fighting', on); $('#gf').classList.toggle('on', on);
+  const ac = X.audio && X.audio();
+  if (on && ac && !drone) {
+    const o = ac.createOscillator(), o2 = ac.createOscillator(), g = ac.createGain(); o.type = 'sawtooth'; o.frequency.value = 43; o2.type = 'sine'; o2.frequency.value = 61.5;
+    g.gain.value = 0.0001; g.gain.exponentialRampToValueAtTime(0.03, ac.currentTime + 3); o.connect(g); o2.connect(g); g.connect(ac.destination); o.start(); o2.start(); drone = { o, o2, g };
+  } else if (!on && drone && ac) { const d = drone; drone = null; d.g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 1); setTimeout(() => { try { d.o.stop(); d.o2.stop(); } catch (e) { } }, 1200); }
+  X.setLight(on ? 0.35 : 1);
+  if (!on) { $('#gf-dark').style.opacity = 0; $('#gf-hit').style.opacity = 0; }
+}
+function heartbeat() { const ac = X.audio && X.audio(); if (!ac) return; const t = ac.currentTime; [0, 0.16].forEach((a, i) => { const o = ac.createOscillator(), g = ac.createGain(); o.type = 'sine'; o.frequency.setValueAtTime(i ? 52 : 62, t + a); o.frequency.exponentialRampToValueAtTime(34, t + a + 0.12); g.gain.setValueAtTime(0.0001, t + a); g.gain.exponentialRampToValueAtTime(0.25 * (0.4 + F.threat * 0.6), t + a + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + a + 0.15); o.connect(g).connect(ac.destination); o.start(t + a); o.stop(t + a + 0.2); }); }
+function scream() { const ac = X.audio && X.audio(); if (!ac) return; const t = ac.currentTime, o = ac.createOscillator(), o2 = ac.createOscillator(), g = ac.createGain(); o.type = 'sawtooth'; o2.type = 'square'; o.frequency.setValueAtTime(380, t); o.frequency.exponentialRampToValueAtTime(1400, t + 0.5); o2.frequency.setValueAtTime(395, t); o2.frequency.exponentialRampToValueAtTime(1100, t + 0.5); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.12, t + 0.05); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.6); o.connect(g); o2.connect(g); g.connect(ac.destination); o.start(t); o2.start(t); o.stop(t + 0.65); o2.stop(t + 0.65); }
+function flash(k) { F.hitT = Math.max(F.hitT, k || 1); try { navigator.vibrate && navigator.vibrate([120, 60, 220]); } catch (e) { } }
+function hurtYou(what) {
+  if (!F.on) return; flash(1); X.sfx('hit');
+  if (F.god) { X.toast(what + ' (no lives lost: practice)', 1200); return; }
+  F.lives--; X.toast(what + ' ' + (F.lives > 0 ? F.lives + ' li' + (F.lives === 1 ? 'fe' : 'ves') + ' left.' : ''), 2200); hud();
+  if (F.lives <= 0) lose();
 }
 
 /* ---------- glooms ---------- */
-function spawn() {
-  const r = F.rifts[(Math.random() * F.rifts.length) | 0], R = X.room;
-  const big = F.wave >= 3 && Math.random() < 0.3, gi = (Math.random() * X.GLOOMS.length) | 0;
-  const m = gloomMesh(gi, big), start = r.p.clone().addScaledVector(r.n, 0.04); if (r.wall) start.y -= 0.04;
-  m.position.copy(start); X.world.add(m);
-  const g = { gi, m, p: start, hp: big ? 4 : 2, max: big ? 4 : 2, big, plan: [], step: null, stun: 0, surf: null, wob: Math.random() * 6, dead: false };
-  // down from the wall to the surface below, then across the room to the nest
-  const under = R.under(start.x, start.z, start.y, 3), land = under ? V(start.x, under.y, start.z) : null;
-  let s0 = under ? under.s : null;
-  if (!land) { const ns = nearest(start); if (!ns) { X.world.remove(m); return; } s0 = ns.s; g.plan.push({ k: 'hop', to: ns.p }); }
-  else if (r.wall) g.plan.push({ k: 'hop', to: land.clone().addScaledVector(r.n, 0.08) });
-  const nest = R.surfs.find(s => s.kind === 'nest');
-  if (nest && s0 !== nest) { const route = routeTo(s0, nest); if (route) for (const b of route) { g.plan.push({ k: 'walk', to: b.from }); g.plan.push({ k: 'hop', to: b.to }); } else g.plan.push({ k: 'hop', to: nearestCell(nest, start) }); }
-  g.plan.push({ k: 'walk', to: V(rand(-0.03, 0.03), nest ? nest.y + nest.shift.y : 0, rand(-0.03, 0.03)), last: true });
-  F.glooms.push(g);
-  X.growlAt(X.world.localToWorld(start.clone()));
-  if (!F.seen.has(gi)) { F.seen.add(gi); const G = X.GLOOMS[gi]; X.toast('A ' + G.name + '! Weak to ' + X.KINDS[G.weak].label + ' littles. ' + X.KINDS[G.scares].label + ' littles are scared of it.', 3600); }
+function spawn(kind) {
+  const R = X.room, r = kind === 'boss' ? F.rifts[0] : F.rifts[(Math.random() * F.rifts.length) | 0];
+  const gi = (Math.random() * X.GLOOMS.length) | 0, m = gloomMesh(gi, kind), s = m.userData.s;
+  const start = r.p.clone().addScaledVector(r.n, 0.01); m.position.copy(start); m.scale.setScalar(0.001); X.world.add(m);
+  const g = { gi, kind, m, p: start.clone(), hp: kind === 'boss' ? 16 : kind === 'creeper' ? 2 : kind === 'spitter' ? 3 : 2, plan: [], step: null, stun: 0, wob: Math.random() * 6, dead: false, born: 0, spitT: rand(2, 3), callT: 8, weakT: 0, onWall: r.wall, n: r.n.clone() };
+  g.max = g.hp;
+  // squeeze out of the rift, then crawl straight down the wall to the floor
+  g.plan.push({ k: 'emerge', to: start.clone().addScaledVector(r.n, s * 0.9) });
+  if (r.wall) { const down = start.clone().addScaledVector(r.n, s * 1.1); down.y = r.fy; g.plan.push({ k: 'climb', to: down }); }
+  F.glooms.push(g); if (kind === 'boss') F.boss = g;
+  X.growlAt(toWorld(start)); X.sfx('gate');
+  if (kind === 'boss') { scream(); X.toast('The Gloom Mother! Her weakness keeps changing: watch her colour and switch littles.', 4200); }
+  else if (!F.seen.has(kind)) { F.seen.add(kind); X.toast(kind === 'hunter' ? 'A hunter, with red eyes. It will come for you and leap at your face. Blast it before it gets close!' : kind === 'spitter' ? 'A spitter. It hides and spits dark orbs at you. Tap the orbs to pop them.' : 'A creeper: it sneaks to the nest to steal its light.', 3800); }
 }
-function nearest(p) { let best = null, bd = 1e9; for (const s of X.room.surfs) { const q = nearestCell(s, p); if (q && q.distanceTo(p) < bd) { bd = q.distanceTo(p); best = { s, p: q }; } } return best; }
-function hurt(g, n, el) {
-  if (g.dead) return;
-  g.hp -= n; const at = X.world.localToWorld(g.p.clone().add(V(0, g.m.userData.s, 0)));
-  X.burst(at, 10 + n * 6, 'star', { v: 0.1, up: 0.08, color: el ? new THREE.Color().setHSL(X.EL_HUE[el] / 360, 0.9, 0.65).getHex() : 0xffe27a }); X.sfx('hit');
-  g.stun = Math.max(g.stun, 0.6);
-  if (g.hp <= 0) {
-    g.dead = true; F.stats.beaten++; X.floatText(at, n >= 2 && el ? 'Super!' : 'Gone!'); X.sfx('pop');
-    const m = g.m; X.anim(0.4, u => { m.scale.setScalar(Math.max(0.001, 1 + u * 0.5 - u * u * 1.5)); m.position.y += 0.002; }).then(() => X.world.remove(m));
+/* After it reaches the floor: where it goes next. */
+function plan(g) {
+  const R = X.room, floor = R.floor(), cam = camLocal(), nest = R.surfs.find(s => s.kind === 'nest');
+  const here = R.on(g.p) || floor; if (!here) return;
+  const route = (to, s) => { if (s && s !== here) { const rt = routeTo(here, s); if (rt) for (const b of rt) { g.plan.push({ k: 'walk', to: b.from }); g.plan.push({ k: 'hop', to: b.to }); } else g.plan.push({ k: 'hop', to: nearestCell(s, g.p) }); } g.plan.push({ k: 'walk', to }); };
+  if (g.kind === 'creeper' || g.kind === 'boss') { if (nest) route(V(rand(-0.03, 0.03), nest.y + nest.shift.y, rand(-0.03, 0.03)), nest); g.plan.push({ k: 'raid' }); }
+  else if (g.kind === 'hunter') { const to = floorNear(cam, 0.5); route(to, floor); g.plan.push({ k: 'pounce' }); }
+  else { const to = sniperSpot(cam); route(to, R.on(to) || floor); g.plan.push({ k: 'spit' }); }
+}
+function floorNear(cam, ahead) {
+  const R = X.room, f = R.floor(), want = cam.clone().addScaledVector(camFwd(), ahead); let best = null, bd = 1e9;
+  for (const c of f.cells.values()) { const q = R.cellPos(f, c); const d = Math.hypot(q.x - want.x, q.z - want.z); if (d < bd) { bd = d; best = q; } }
+  return best || V(want.x, f.y + f.shift.y, want.z);
+}
+/* A spitter's spot: 1.3 to 2.6 m from you, preferably half hidden behind something real. */
+function sniperSpot(cam) {
+  const R = X.room; let best = null, bs = -1e9;
+  for (const q of R.allCells()) {
+    const d = Math.hypot(q.p.x - cam.x, q.p.z - cam.z); if (d < 1.2 || d > 2.8 || q.s.kind === 'nest') continue;
+    const hid = X.hiddenFromCam(toWorld(q.p.clone().add(V(0, 0.03, 0)))), up = X.hiddenFromCam(toWorld(q.p.clone().add(V(0, 0.14, 0))));
+    const sc = (hid === true && up === false ? 3 : 0) + (R.covered(q.s, q.c) ? 1 : 0) - Math.abs(d - 1.8) + rand(0, 1); if (sc > bs) { bs = sc; best = q.p.clone(); }
   }
+  return best || floorNear(cam, 1.8);
+}
+function seen(g) {   // on screen and not behind something real
+  const at = toWorld(g.p.clone().add(V(0, g.m.userData.s, 0))), s = X.toScreen(at);
+  const on = s.front && s.x > 0 && s.y > 0 && s.x < innerWidth && s.y < innerHeight; if (!on) return false;
+  return X.hiddenFromCam(at) !== true;
 }
 function moveGloom(g, dt) {
   if (g.dead) return;
-  if (g.stun > 0) { g.stun -= dt; g.m.rotation.z = Math.sin(X.T() * 30) * 0.2; return; } g.m.rotation.z = 0;
+  const s = g.m.userData.s;
+  if (g.stun > 0) { g.stun -= dt; g.m.rotation.z = Math.sin(X.T() * 30) * 0.25; return; } g.m.rotation.z = 0;
+  // they hurry when you're not looking, and creep when you are
+  const look = seen(g), pace = (look ? 0.6 : 2.0) * (1 + (F.wave - 1) * 0.15);
   if (!g.step && g.plan.length) { g.step = g.plan.shift(); g.step.t = 0; g.step.from = g.p.clone(); }
+  if (!g.step) plan(g);
   const st = g.step; if (!st) return;
   st.t += dt;
-  if (st.k === 'walk') {
-    const d = st.to.clone().sub(g.p), dist = Math.hypot(d.x, d.z), sp = (0.07 + F.wave * 0.012) * (g.big ? 0.75 : 1);
-    if (dist > 0.005) { const k = Math.min(1, sp * dt / dist); g.p.x += d.x * k; g.p.z += d.z * k; g.p.y += (st.to.y - g.p.y) * Math.min(1, dt * 8); g.m.rotation.y = Math.atan2(d.x, d.z); }
-    else { g.step = null; if (st.last) reachNest(g); }
+  const cam = camLocal();
+  if (st.k === 'emerge') { const u = Math.min(1, st.t / 1.2); g.m.scale.setScalar(Math.max(0.001, u)); g.p.lerpVectors(st.from, st.to, u); if (g.onWall) g.m.lookAt(toWorld(g.p.clone().add(g.n))); else g.m.rotation.y = Math.atan2(camLocal().x - g.p.x, camLocal().z - g.p.z); if (u >= 1) g.step = null; }
+  else if (st.k === 'climb') {
+    const d = st.to.y - g.p.y, sp = 0.16 * pace; g.m.lookAt(toWorld(g.p.clone().add(g.n)));
+    g.m.rotateX(Math.PI / 2 * 0.8);      // head down the wall
+    if (Math.abs(d) > 0.005) g.p.y += Math.sign(d) * Math.min(Math.abs(d), sp * dt); else { g.step = null; g.onWall = false; g.m.rotation.set(0, 0, 0); }
+  } else if (st.k === 'walk') {
+    const d = st.to.clone().sub(g.p), dist = Math.hypot(d.x, d.z), sp = (g.kind === 'hunter' ? 0.14 : g.kind === 'boss' ? 0.06 : 0.09) * pace;
+    if (dist > 0.01) { const k = Math.min(1, sp * dt / dist); g.p.x += d.x * k; g.p.z += d.z * k; g.p.y += (st.to.y - g.p.y) * Math.min(1, dt * 8); g.m.rotation.y = Math.atan2(d.x, d.z); }
+    else g.step = null;
+    if (g.kind === 'hunter' && Math.hypot(g.p.x - cam.x, g.p.z - cam.z) < 1.25) { g.step = null; g.plan = [{ k: 'pounce' }]; }
   } else if (st.k === 'hop') {
     const dur = 0.5 + st.from.distanceTo(st.to) * 0.5, u = Math.min(1, st.t / dur);
-    g.p.lerpVectors(st.from, st.to, u); g.p.y += Math.max(0.05, st.to.y - st.from.y + 0.08) * 4 * u * (1 - u);
-    if (u >= 1) g.step = null;
+    g.p.lerpVectors(st.from, st.to, u); g.p.y += Math.max(0.05, st.to.y - st.from.y + 0.08) * 4 * u * (1 - u); if (u >= 1) g.step = null;
+  } else if (st.k === 'pounce') {
+    // crouch, shriek, then fly at your face
+    if (!st.leap) { st.leap = true; st.wind = 0.8; scream(); g.m.userData.mat.emissive.setHSL(0, 1, 0.3); }
+    if (st.t < st.wind) { g.m.scale.set(1.15, 0.8, 1.15); faceCam(g, cam); }
+    else {
+      if (!st.from2) { st.from2 = g.p.clone(); st.tl = 0; }
+      st.tl += dt; const target = cam.clone().add(V(0, -0.05, 0)), dur = Math.max(0.9, st.from2.distanceTo(target) / 1.3), u = Math.min(1, st.tl / dur);
+      g.p.lerpVectors(st.from2, target, u); g.p.y += 0.25 * 4 * u * (1 - u); g.m.scale.setScalar(1 + u * 0.6); faceCam(g, cam);
+      if (u >= 1) { kill(g, true); X.burst(X.camPos.clone(), 12, 'dot', { v: 0.1, up: 0.05, color: 0x220033 }); hurtYou('A hunter got you!'); return; }
+    }
+  } else if (st.k === 'spit') {
+    faceCam(g, cam); g.spitT -= dt;
+    if (g.spitT <= 0) { g.spitT = rand(3, 4.5) / (1 + (F.wave - 1) * 0.2); spit(g); }
+    if (st.t > 14) { g.step = null; g.plan = []; }      // moves somewhere new now and then
+  } else if (st.k === 'raid') {
+    if (g.kind === 'boss') { st.t = 0; faceCam(g, cam); if (g.raidT === undefined) g.raidT = 0; g.raidT += dt; if (g.raidT > 6) { g.raidT = 0; hurtYou('The Gloom Mother is draining the nest!'); } }
+    else { kill(g, true); X.burst(toWorld(V(0, 0.05, 0)), 14, 'dot', { v: 0.08, up: 0.06, color: 0x5a1a7a }); X.setMood('sad', 2); hurtYou('A creeper stole the nest\'s light!'); return; }
   }
-  g.m.position.copy(g.p); const s = g.m.userData.s; g.m.userData.body.scale.set(s * (1 + Math.sin(X.T() * 6 + g.wob) * 0.08), s * 1.15 * (1 - Math.sin(X.T() * 6 + g.wob) * 0.08), s);
+  if (g.kind === 'boss') bossTick(g, dt, cam);
+  g.m.position.copy(g.p);
+  const w = Math.sin(X.T() * (look ? 3 : 9) + g.wob) * 0.08; g.m.userData.body.scale.set(s * (1 + w), s * (g.kind === 'hunter' ? 0.85 : 1.15) * (1 - w), s * (g.kind === 'hunter' ? 1.3 : 1));
 }
-function reachNest(g) {
-  g.dead = true; F.light--; X.world.remove(g.m); X.sfx('miss'); X.setMood('sad', 1.5);
-  X.burst(X.world.localToWorld(V(0, 0.05, 0)), 12, 'dot', { v: 0.08, up: 0.06, color: 0x6a2a8a });
-  X.floatText(X.world.localToWorld(V(0, 0.12, 0)), 'A light goes out!', '#ff9ab8'); hud();
-  if (F.light <= 0) lose();
+function faceCam(g, cam) { g.m.rotation.y = Math.atan2(cam.x - g.p.x, cam.z - g.p.z); }
+function spit(g) {
+  const from = g.p.clone().add(V(0, g.m.userData.s * 1.3, 0)), m = new THREE.Mesh(orbGeo, new THREE.MeshBasicMaterial({ color: 0x14001f }));
+  const halo = sprite(0x7a00ff, 0.14, 0.7); m.add(halo); m.position.copy(from); X.world.add(m);
+  F.orbs.push({ m, p: from, v: 0.55 + F.wave * 0.08, wob: Math.random() * 6 }); X.growlAt(toWorld(from), true);
+}
+function bossTick(g, dt, cam) {
+  // her weakness changes every few seconds, among the kinds you have
+  g.weakT -= dt;
+  if (g.weakT <= 0) {
+    g.weakT = 6; const kinds = [...new Set(X.S().littles.map(l => l.kind))], pool = kinds.length ? kinds : Object.keys(X.KINDS);
+    g.weak = pool[(Math.random() * pool.length) | 0]; const h = X.EL_HUE[g.weak]; g.m.userData.mat.emissive.setHSL(h / 360, 0.9, 0.25); g.m.userData.aura.material.color.setHSL(h / 360, 0.9, 0.5);
+    hud(true);
+  }
+  g.spitT -= dt; if (g.spitT <= 0) { g.spitT = 3.5; spit(g); }
+  g.callT -= dt; if (g.callT <= 0) { g.callT = 11; F.queue.push('hunter'); X.growlAt(toWorld(g.p)); }
+}
+function kill(g, quiet) {
+  if (g.dead) return; g.dead = true; if (!quiet) F.beaten++;
+  const m = g.m, k0 = m.scale.x; X.anim(0.35, u => m.scale.setScalar(Math.max(0.001, k0 * (1 + u * 0.5 - u * u * 1.5)))).then(() => X.world.remove(m));
+  if (g === F.boss) F.boss = null;
 }
 
-/* ---------- littles out on a job ---------- */
-function bestLittle(g) {
-  const G = X.GLOOMS[g.gi], LC = X.LC().filter(f => !f.sortie && !(f.cool > X.T()));
-  const kinds = f => [f.l.kind, f.l.kind2].filter(Boolean);
-  if (F.pick) { const f = LC.find(z => z.l.id === F.pick); if (f) return f; }
-  const brave = LC.filter(f => f.l.kind !== G.scares);
-  return brave.find(f => kinds(f).includes(G.weak)) || brave[0] || null;
+/* ---------- light from the phone ---------- */
+function power() {
+  if (F.sel === 'glimmer') return { el: null, name: X.S().pet.name, ok: true };
+  const l = X.S().littles.find(z => z.id === F.sel); if (!l) { F.sel = 'glimmer'; return power(); }
+  return { el: l.kind, el2: l.kind2, l, name: l.name, ok: (F.charge[l.id] || 0) >= 1 };
 }
-function send(f, g) {
-  const G = X.GLOOMS[g.gi], kinds = [f.l.kind, f.l.kind2].filter(Boolean);
-  if (f.l.kind === G.scares) { X.toast(f.l.name + ' is too scared of the ' + G.name + ' to go near it. Pick another little.', 2600); X.sfx('no'); f.mood = 'sad'; f.moodT = 1.2; return; }
-  const strong = kinds.includes(G.weak), el = strong ? G.weak : f.l.kind, home = f.off.clone();
-  F.used.add(f.l.id); X.sfx('skill'); let t = 0, hit = false, from = f.off.clone();
-  f.sortie = (dt, o) => {
-    t += dt; const target = hit ? home : g.p.clone().add(V(0, 0.03, 0)), d = from.distanceTo(target), dur = Math.max(0.35, d / 1.6), u = Math.min(1, t / dur);
-    f.off.lerpVectors(from, target, u); f.off.y += Math.max(0.12, d * 0.35) * 4 * u * (1 - u);
-    o.mood = 'happy'; o.spin = hit ? 0 : u * Math.PI * 4;
-    if (Math.random() < dt * 40) X.burst(X.world.localToWorld(f.off.clone()).add(V(0, 0.02, 0)), 1, 'star', { v: 0.01, up: 0.0, g: 0, life: 0.4, size: 0.009, color: new THREE.Color().setHSL(X.EL_HUE[el] / 360, 0.9, 0.65).getHex() });
-    if (u >= 1) {
-      if (!hit) { hit = true; t = 0; from = f.off.clone(); if (!g.dead) hurt(g, strong ? 2 : 1, el); if (strong && !g.dead) X.floatText(X.world.localToWorld(g.p.clone()), 'Weak to ' + X.KINDS[el].label + '!'); }
-      else { f.off.copy(home); f.sortie = null; f.cool = X.T() + 1.4; lits(); }
-    }
-  };
-  lits();
+function beam(toW, col) {
+  X.camPose(); const from = X.camPos.clone().add(V(0, -0.06, 0).applyQuaternion(X.camQ)).add(V(0, 0, -0.1).applyQuaternion(X.camQ));
+  const geo = new THREE.BufferGeometry().setFromPoints([from, toW]), m = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 1 }));
+  X.scene.add(m); F.beams.push({ m, t: 0 }); X.burst(toW, 8, 'star', { v: 0.08, up: 0.04, g: 0, life: 0.5, color: col });
 }
-/* The Glimmerkin itself: runs at the gloom closest to the nest and pounces on it now and then. */
-function petTick(dt) {
-  const A = X.A, live = F.glooms.filter(g => !g.dead); if (!live.length) return;
-  live.sort((a, b) => Math.hypot(a.p.x, a.p.z) - Math.hypot(b.p.x, b.p.z)); const g = live[0];
-  const d = A.off.distanceTo(g.p);
-  if ((F.petT -= dt) <= 0) {
-    F.petT = 1.2;
-    if (d < 0.14) { hurt(g, 1, null); X.A.trick = { k: 'leap', t: 0, good: true, dur: 0.6 }; F.petT = 2.4; }
-    else if (!roam.step) { const s = X.room.on(g.p) || nearest(g.p)?.s; if (s) goTo(s, g.p.clone(), { run: true }); }
-  }
+export function tap(x, y) {
+  if (!F.on) return false;
+  // orbs first: they're the danger
+  let best = null, bd = 48;
+  for (const o of F.orbs) { const s = X.toScreen(toWorld(o.p)); const d = Math.hypot(s.x - x, s.y - y); if (s.front && d < bd) { bd = d; best = { o }; } }
+  const live = F.glooms.filter(g => !g.dead && g.born > 0.6);
+  const h = X.rayAt(x, y).intersectObjects(live.map(g => g.m), true);
+  if (!best && h.length) { const g = live.find(z => { let o = h[0].object; while (o) { if (o === z.m) return true; o = o.parent; } return false; }); if (g) best = { g }; }
+  if (!best) { bd = 52; for (const g of live) { const s = X.toScreen(toWorld(g.p.clone().add(V(0, g.m.userData.s, 0)))); const d = Math.hypot(s.x - x, s.y - y); if (s.front && d < bd) { bd = d; best = { g }; } } }
+  if (!best) return false;
+  const pw = power();
+  if (!pw.ok) { X.toast(pw.name + '\'s light is still filling up. Use another little, or ' + X.S().pet.name + '\'s white light.', 1600); X.sfx('no'); return true; }
+  const col = pw.el ? new THREE.Color().setHSL(X.EL_HUE[pw.el] / 360, 0.9, 0.65).getHex() : 0xfff6d0;
+  if (pw.l) { F.charge[pw.l.id] -= 1; F.used.add(pw.l.id); }
+  X.sfx('skill');
+  if (best.o) { const o = best.o; beam(toWorld(o.p), col); X.world.remove(o.m); F.orbs.splice(F.orbs.indexOf(o), 1); X.sfx('pop'); chips(); return true; }
+  const g = best.g, G = X.GLOOMS[g.gi], at = toWorld(g.p.clone().add(V(0, g.m.userData.s, 0)));
+  beam(at, col);
+  const kinds = [pw.el, pw.el2].filter(Boolean), weak = g.kind === 'boss' ? g.weak : G.weak;
+  let dmg = 1; if (kinds.includes(weak)) dmg = 3; else if (pw.el && pw.el === G.scares && g.kind !== 'boss') dmg = 0;
+  if (g.step && g.step.k === 'pounce' && g.step.from2) dmg = Math.max(dmg, 2);      // a leaping hunter is easier to knock down
+  if (!pw.el) dmg = g.kind === 'boss' ? 0.5 : 1;
+  if (dmg === 0) { X.floatText(at, 'It laughs!', '#d9a6ff'); X.toast(pw.name + ' is scared of the ' + G.name + ': its light does nothing. ' + X.KINDS[G.weak].label + ' light is strongest.', 2600); X.growlAt(at, true); chips(); return true; }
+  g.hp -= dmg; g.stun = Math.max(g.stun, dmg >= 3 ? 0.9 : 0.35); X.sfx('hit');
+  if (dmg >= 3) X.floatText(at, 'Weak to ' + X.KINDS[weak].label + '!');
+  if (g.hp <= 0) { kill(g); X.floatText(at, g.kind === 'boss' ? 'The Gloom Mother falls!' : 'Gone!'); X.sfx('pop'); X.burst(at, 20, 'star', { v: 0.14, up: 0.08, color: col }); }
+  chips(); hud(true); return true;
 }
-/* A shape drawn: a burst of light from the Glimmerkin. Known tricks make a bigger one. */
+/* A shape drawn: a burst of light from the Glimmerkin at the nest. Known tricks make a bigger one. */
 export function burst(k) {
   if (!F.on) return false;
   if (F.burstCD > 0) { X.toast('Still glowing from the last burst: ' + Math.ceil(F.burstCD) + ' s.', 1400); return true; }
-  const known = (X.S().pet.tricks[k] || 0) >= 5, r = known ? 0.75 : 0.45, A = X.A;
-  F.burstCD = known ? 7 : 9; X.A.trick = { k, t: 0, good: true, dur: 1 };
-  X.burst(X.world.localToWorld(A.off.clone().add(V(0, 0.06, 0))), known ? 40 : 22, 'star', { v: known ? 0.35 : 0.22, up: 0.05, g: 0, life: 0.9 }); X.sfx('grow');
-  let n = 0; for (const g of F.glooms) if (!g.dead && g.p.distanceTo(A.off) < r) { hurt(g, 1, null); g.stun = 3; n++; }
+  const known = (X.S().pet.tricks[k] || 0) >= 5, r = known ? 0.9 : 0.6;
+  F.burstCD = known ? 10 : 14; X.A.trick = { k, t: 0, good: true, dur: 1 };
+  X.burst(toWorld(X.A.off.clone().add(V(0, 0.06, 0))), known ? 50 : 26, 'star', { v: known ? 0.4 : 0.25, up: 0.05, g: 0, life: 1 }); X.sfx('grow');
+  let n = 0; for (const g of F.glooms) if (!g.dead && Math.hypot(g.p.x, g.p.z) < r) { g.hp -= g.kind === 'boss' ? 1 : 2; g.stun = 3; n++; if (g.hp <= 0) kill(g); }
   X.floatText(X.head(), n ? 'Glimmer burst! ' + n + ' stunned' : 'Glimmer burst!');
-  return true;
-}
-
-/* ---------- taps ---------- */
-export function tap(x, y) {
-  if (!F.on) return false;
-  const live = F.glooms.filter(g => !g.dead), h = X.rayAt(x, y).intersectObjects(live.map(g => g.m), true);
-  let g = h.length ? live.find(z => { let o = h[0].object; while (o) { if (o === z.m) return true; o = o.parent; } return false; }) : null;
-  if (!g) { // a near miss on screen still counts, within 40 px
-    let bd = 40; for (const z of live) { const s = X.toScreen(X.world.localToWorld(z.p.clone().add(V(0, z.m.userData.s, 0)))); const d = Math.hypot(s.x - x, s.y - y); if (s.front && d < bd) { bd = d; g = z; } }
-  }
-  if (!g) return false;
-  const f = bestLittle(g);
-  if (f) send(f, g);
-  else if (!X.LC().length) { const s = X.room.on(g.p) || nearest(g.p)?.s; if (s) goTo(s, g.p.clone(), { run: true }); X.toast(X.S().pet.name + ' charges at it.', 1200); }
-  else { X.toast('Every little is busy. A moment!', 1200); X.sfx('no'); }
-  return true;
+  hud(true); return true;
 }
 
 /* ---------- each frame ---------- */
 export function tickGloomfall(dt) {
   if (!F.on) return;
   F.t += dt; F.burstCD = Math.max(0, F.burstCD - dt);
-  for (const r of F.rifts) { r.open = Math.min(1, r.open + dt * 0.8); r.m.scale.setScalar(Math.max(0.001, r.open * (1 + Math.sin(X.T() * 3) * 0.04))); r.m.userData.s.material.opacity = 0.4 + Math.sin(X.T() * 5) * 0.15; }
+  for (const l of X.S().littles) if ((F.charge[l.id] ?? CHARGE) < CHARGE) F.charge[l.id] = Math.min(CHARGE, (F.charge[l.id] || 0) + dt / RECHARGE);
+  for (const r of F.rifts) {
+    r.open = Math.min(1, r.open + dt * 0.5); const u = r.m.userData;
+    r.m.scale.setScalar(Math.max(0.001, Math.min(1, r.open * 1.6) * (1 + Math.sin(X.T() * 3) * 0.04)));
+    u.cracks.forEach((c, i) => c.geometry.setDrawRange(0, Math.floor(Math.min(1, Math.max(0, r.open * 1.4 - i * 0.04)) * 7)));
+    u.s.material.opacity = 0.35 + Math.sin(X.T() * 5 + r.a) * 0.15; u.rim.material.opacity = 0.75 + Math.sin(X.T() * 7 + r.a) * 0.2;
+  }
   if (F.phase === 'rest' && F.t >= 0) F.phase = 'wave';
   if (F.phase === 'wave') {
-    if (F.toSpawn > 0 && (F.spawnT -= dt) <= 0) { F.spawnT = Math.max(1.6, 3.6 - F.wave * 0.6) * rand(0.7, 1.3); F.toSpawn--; spawn(); }
-    if (!F.on) return;
-    for (const g of F.glooms) moveGloom(g, dt);
-    if (!F.on) return;
+    if (F.queue.length && (F.spawnT -= dt) <= 0) { F.spawnT = Math.max(1.8, 4 - F.wave * 0.6) * rand(0.7, 1.3); spawn(F.queue.shift()); }
+    for (const g of F.glooms) { g.born += dt; moveGloom(g, dt); if (!F.on) return; }
     F.glooms = F.glooms.filter(g => !g.dead || g.m.parent);
-    if (F.toSpawn === 0 && F.glooms.every(g => g.dead)) { F.glooms.forEach(g => X.world.remove(g.m)); F.glooms = []; if (F.wave >= F.waves) { win(); return; } nextWave(5); }
-    petTick(dt);
-    // the ones you can't see chitter, from where they are
-    if (Math.random() < dt * 0.4) { const off = F.glooms.filter(g => !g.dead && !X.toScreen(X.world.localToWorld(g.p.clone())).front); if (off.length) X.growlAt(X.world.localToWorld(off[0].p.clone()), true); }
+    // orbs drift at your face; pop them before they reach you
+    const cam = camLocal();
+    for (const o of F.orbs.slice()) {
+      const d = cam.clone().sub(o.p), dist = d.length(); o.p.addScaledVector(d.normalize(), Math.min(dist, o.v * dt)); o.p.y += Math.sin(X.T() * 6 + o.wob) * 0.002; o.m.position.copy(o.p);
+      if (dist < 0.14) { X.world.remove(o.m); F.orbs.splice(F.orbs.indexOf(o), 1); hurtYou('A dark orb hit you!'); if (!F.on) return; }
+    }
+    if (!F.queue.length && F.glooms.every(g => g.dead)) { for (const o of F.orbs) X.world.remove(o.m); F.orbs = []; if (F.wave >= F.waves) { win(); return; } nextWave(6); }
+    // whispers from the ones you can't see
+    if (Math.random() < dt * 0.5) { const off = F.glooms.filter(g => !g.dead && !seen(g)); if (off.length) X.growlAt(toWorld(off[(Math.random() * off.length) | 0].p), true); }
   }
-  hud();
+  // how close the danger is: darkens the screen's edges and quickens the heartbeat
+  const cam = camLocal(); let near = 9;
+  for (const g of F.glooms) if (!g.dead) near = Math.min(near, Math.hypot(g.p.x - cam.x, g.p.z - cam.z) - (g.kind === 'hunter' ? 0.4 : 0));
+  for (const o of F.orbs) near = Math.min(near, o.p.distanceTo(cam));
+  F.threat += (Math.max(0, Math.min(1, (2.6 - near) / 2.2)) - F.threat) * Math.min(1, dt * 3);
+  if ((F.beatT -= dt) <= 0) { F.beatT = 1.15 - F.threat * 0.7; if (F.threat > 0.15) heartbeat(); }
+  F.hitT = Math.max(0, F.hitT - dt * 1.5);
+  $('#gf-dark').style.opacity = String(0.35 + F.threat * 0.55 + Math.sin(X.T() * 8) * 0.03 * F.threat);
+  $('#gf-hit').style.opacity = String(Math.min(1, F.hitT));
+  for (const b of F.beams.slice()) { b.t += dt; b.m.material.opacity = Math.max(0, 1 - b.t / 0.25); if (b.t > 0.25) { X.scene.remove(b.m); b.m.geometry.dispose(); F.beams.splice(F.beams.indexOf(b), 1); } }
+  // the Glimmerkin and littles stay home, huddled and shivering, looking out at the dark
+  if (F.threat > 0.3) X.A.wiggle = Math.max(X.A.wiggle, 0.15);
+  chipsTick(); hud();
 }
-/* For the arrow at the screen's edge: the live gloom nearest the nest. */
-export function threat() { const live = F.glooms.filter(g => !g.dead); if (!live.length) return null; live.sort((a, b) => Math.hypot(a.p.x, a.p.z) - Math.hypot(b.p.x, b.p.z)); return X.world.localToWorld(live[0].p.clone().add(V(0, 0.05, 0))); }
+/* For the arrow at the screen's edge: the most dangerous gloom (a hunter first, then the closest to you). */
+export function threat() {
+  const cam = camLocal(), live = F.glooms.filter(g => !g.dead && g.born > 0.6); if (!live.length) return F.orbs.length ? toWorld(F.orbs[0].p) : null;
+  live.sort((a, b) => (a.kind === 'hunter' ? -1 : 0) - (b.kind === 'hunter' ? -1 : 0) || Math.hypot(a.p.x - cam.x, a.p.z - cam.z) - Math.hypot(b.p.x - cam.x, b.p.z - cam.z));
+  return toWorld(live[0].p.clone().add(V(0, 0.05, 0)));
+}
 
-/* ---------- the HUD: wave, the nest's lights, and the littles ---------- */
+/* ---------- the HUD: wave, lives, and the lights to fire ---------- */
 let hudKey = '';
-function hud() {
-  const el = $('#gf'); el.classList.toggle('on', F.on); document.body.classList.toggle('fighting', F.on);
+function hud(force) {
   if (!F.on) { hudKey = ''; return; }
-  const live = F.glooms.filter(g => !g.dead).length + F.toSpawn;
-  const key = F.wave + '|' + F.light + '|' + live + '|' + F.phase + '|' + Math.ceil(F.burstCD);
-  if (key === hudKey) return; hudKey = key;
-  $('#gf-top').innerHTML = '<b>Gloomfall · wave ' + F.wave + ' of ' + F.waves + '</b><span class="lights">' + '●'.repeat(F.light) + '<i>' + '●'.repeat(5 - F.light) + '</i></span><small>' + (F.phase === 'rest' ? 'Get ready…' : live + ' gloom' + (live === 1 ? '' : 's') + ' left') + (F.burstCD > 0 ? ' · burst in ' + Math.ceil(F.burstCD) + ' s' : ' · draw a shape to burst') + '</small>';
+  const live = F.glooms.filter(g => !g.dead).length + F.queue.length, b = F.boss;
+  const key = F.wave + '|' + F.lives + '|' + live + '|' + F.phase + '|' + Math.ceil(F.burstCD) + '|' + (b ? b.hp + b.weak : '');
+  if (key === hudKey && !force) return; hudKey = key;
+  $('#gf-top').innerHTML = '<b>Gloomfall · wave ' + F.wave + ' of ' + F.waves + '</b><span class="lives">' + '♥'.repeat(Math.max(0, F.lives)) + '<i>' + '♥'.repeat(Math.max(0, LIVES - F.lives)) + '</i></span>' +
+    (b ? '<small class="boss" style="--h:' + X.EL_HUE[b.weak] + '">Gloom Mother ' + Math.ceil(b.hp) + '/' + b.max + ' · weak to ' + X.KINDS[b.weak].label + ' now</small>' : '') +
+    '<small>' + (F.phase === 'rest' ? 'Listen… they\'re coming' : live + ' gloom' + (live === 1 ? '' : 's') + ' left') + (F.burstCD > 0 ? ' · burst in ' + Math.ceil(F.burstCD) + ' s' : ' · draw a shape to burst') + '</small>';
 }
-function lits() {
-  const box = $('#gf-lits'), LC = X.LC();
-  box.innerHTML = LC.length ? LC.map(f => '<button class="lit' + (F.pick === f.l.id ? ' held' : '') + (f.sortie ? ' out' : '') + '" data-id="' + f.l.id + '" style="--h:' + X.EL_HUE[f.l.kind] + '"><b>' + X.esc(f.l.name) + '</b><i>' + X.KINDS[f.l.kind].label + (f.l.kind2 ? ' + ' + X.KINDS[f.l.kind2].label : '') + '</i></button>').join('')
-    : '<p>No littles yet: ' + X.esc(X.S().pet.name) + ' fights alone. Hatch an egg for help.</p>';
+function chips() {
+  const S = X.S(), box = $('#gf-lits');
+  box.innerHTML = '<button class="lit' + (F.sel === 'glimmer' ? ' held' : '') + '" data-id="glimmer" style="--h:50"><b>' + X.esc(S.pet.name) + '</b><i>White light</i><u style="width:100%"></u></button>' +
+    S.littles.map(l => '<button class="lit' + (F.sel === l.id ? ' held' : '') + '" data-id="' + l.id + '" style="--h:' + X.EL_HUE[l.kind] + '"><b>' + X.esc(l.name) + '</b><i>' + X.KINDS[l.kind].label + (l.kind2 ? ' + ' + X.KINDS[l.kind2].label : '') + '</i><u></u></button>').join('');
+  chipsTick();
 }
-export function pickLittle(id) { F.pick = F.pick === id ? null : id; lits(); }
+function chipsTick() { for (const b of document.querySelectorAll('#gf-lits .lit')) { const id = b.dataset.id; if (id === 'glimmer') continue; const c = F.charge[id] ?? CHARGE, u = b.querySelector('u'); if (u) u.style.width = (c / CHARGE * 100) + '%'; b.classList.toggle('out', c < 1); } }
+export function pickLittle(id) { F.sel = id; chips(); X.sfx('pop'); }
