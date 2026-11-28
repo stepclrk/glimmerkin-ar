@@ -97,6 +97,7 @@ littles, eggs and pantry come across. Nothing goes back to the game: progress he
 | `src/colour.js` | Colour Feast: colour to element, the wisp, today's three colours |
 | `test/preview.test.mjs` | Browser test of the nest: tricks, praise, berries, bringing in a creature |
 | `test/quest.test.mjs` | Browser test that hatches an egg and plays whole quests to the portal |
+| `test/ar-mock.test.mjs` | The AR code paths on a pretend WebXR phone (like Chrome on Android): starting AR without freezing, placing, scanning a pretend room, roaming, Gloomfall and Colour Feast reading the camera |
 | `test/games.test.mjs` | Browser test of the littles following, a whole Gloomfall, and Colour Feast |
 | `test/room.test.mjs` | Browser test of the pretend room: roaming, hops, the wall, Come here, fetching, hide and seek, the egg hunt |
 
@@ -112,6 +113,7 @@ node test/preview.test.mjs          # needs Playwright: npm i -g playwright && n
 node test/quest.test.mjs            # QUESTS=5 to play more
 node test/room.test.mjs
 node test/games.test.mjs
+node test/ar-mock.test.mjs         # NO_SHIM=1 shows the freeze the depth-sensing fix prevents
 ```
 
 Each test prints `ALL CHECKS PASSED` or names what failed. `THREE_PATH` serves three.js from disk when the CDN is not

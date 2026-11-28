@@ -545,6 +545,13 @@ async function startAR() {
       requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay', 'anchors', 'depth-sensing', 'camera-access'], domOverlay: { root: $('#overlay') },
       depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] }
     });
+    // Read what the session granted, then hide depth-sensing from three.js: three 0.170 calls its own GPU depth path
+    // whenever the feature is on, and on Android (no WebXR layers) that throws every frame and the picture freezes.
+    // We read the depth ourselves (cpu-optimized) in src/room.js.
+    const granted = s.enabledFeatures ? Array.from(s.enabledFeatures) : null;
+    try { hasDepth = granted ? granted.includes('depth-sensing') : !!s.depthUsage; } catch (e) { hasDepth = false; }
+    hasCam = granted ? granted.includes('camera-access') : true; camBinding = null;
+    if (granted) try { Object.defineProperty(s, 'enabledFeatures', { configurable: true, get: () => granted.filter(f => f !== 'depth-sensing') }); } catch (e) { hasDepth = false; }
     renderer.xr.setReferenceSpaceType('local'); await renderer.xr.setSession(s);
     xrSession = s; const viewer = await s.requestReferenceSpace('viewer'); hitSource = await s.requestHitTestSource({ space: viewer });
     // more rays, spread over the view, so looking around the room finds surfaces quickly
@@ -556,8 +563,6 @@ async function startAR() {
     mode = 'ar'; placed = false; world.visible = false; table.visible = rim.visible = false; scene.background = null;
     $('#menu').classList.add('off'); setHud(); $('#move').hidden = false; $('#place-hint').classList.add('on');
     if (!s.domOverlayState) toast('This phone has no overlay for AR, so the buttons will not show.', 4000);
-    try { hasDepth = s.enabledFeatures ? s.enabledFeatures.includes('depth-sensing') : !!s.depthUsage; } catch (e) { hasDepth = false; }
-    hasCam = s.enabledFeatures ? s.enabledFeatures.includes('camera-access') : true; camBinding = null;
   } catch (e) { toast('AR could not start: ' + (e && e.message || e), 4000); }
 }
 function xrFrame(frame) {
@@ -782,11 +787,14 @@ initQuest({
 
 rebuild(); checkAR();
 const clock = new THREE.Clock();
+let lastErr = '';
+/* One part going wrong must never stop the frame: say what broke, once, and keep drawing. */
+function guard(what, fn) { try { fn(); } catch (e) { const m = what + ': ' + (e && e.message || e); if (m !== lastErr) { lastErr = m; console.error(e); toast('Something went wrong (' + m + '). The game carries on.', 6000); } } }
 renderer.setAnimationLoop((time, frame) => {
   const dt = Math.min(0.05, clock.getDelta());
-  if (frame && mode === 'ar') xrFrame(frame);
+  if (frame && mode === 'ar') guard('AR frame', () => xrFrame(frame));
   if (mode === 'menu') { T += dt; tickAnims(dt); C.root.rotation.y = Math.sin(T * 0.4) * 0.5; C.update(dt, T, {}); LC.forEach((f, i) => f.c.update(dt, T + i, {})); }
-  else tick(dt);
+  else guard('tick', () => tick(dt));
   renderer.render(scene, camera);
   if (mode === 'preview' && colouring() && (camT += 1) % 6 === 0) { const gl = renderer.getContext(), px = new Uint8Array(4); gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); if (colourHeld) colourSample(...colourHeld); else colourSample(px[0], px[1], px[2]); }
 });
